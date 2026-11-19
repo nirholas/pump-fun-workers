@@ -1,12 +1,28 @@
 /**
  * Tool definitions for the Pump.fun MCP server.
  *
- * All tools are READ-ONLY — they query pump.fun's public API and Solana RPC.
+ * All tools are READ-ONLY: they query pump.fun's public API and Solana RPC.
  * No wallet keys are needed. Write operations (buy/sell/create) require
  * client-side wallet signing and are intentionally excluded.
+ *
+ * The bounds below are enforced at runtime by executor.ts (through
+ * validation.ts) with the same constants, so schema and behaviour cannot drift.
  */
 
 import type { Tool, ToolAnnotations } from './types.ts';
+
+export const LIMITS = {
+    queryMaxLength: 100,
+    list: { min: 1, max: 50, fallback: 20 },
+    search: { min: 1, max: 50, fallback: 10 },
+    trades: { min: 1, max: 100, fallback: 20 },
+    tradesOffset: { min: 0, max: 10_000, fallback: 0 },
+    // getTokenLargestAccounts returns at most the 20 largest accounts.
+    holders: { min: 1, max: 20, fallback: 20 },
+} as const;
+
+export const SEARCH_SORTS = ['market_cap', 'created_timestamp', 'last_reply'] as const;
+export const SORT_ORDERS = ['asc', 'desc'] as const;
 
 // Every tool reads live, changing data from systems outside this Worker and
 // never writes. destructiveHint defaults to true in the MCP spec when omitted,
@@ -18,198 +34,141 @@ const LIVE_READ: ToolAnnotations = {
     openWorldHint: true,
 };
 
-const TITLES: Record<string, string> = {
-    searchTokens: 'Search Tokens',
-    getTokenDetails: 'Token Details',
-    getBondingCurve: 'Bonding Curve',
-    getTokenTrades: 'Token Trades',
-    getTrendingTokens: 'Top Tokens by Market Cap',
-    getNewTokens: 'New Tokens',
-    getGraduatedTokens: 'Graduated Tokens',
-    getKingOfTheHill: 'King of the Hill',
-    getCreatorProfile: 'Creator Profile',
-    getTokenHolders: 'Token Holders',
-};
+const address = (description: string) => ({
+    type: 'string',
+    description,
+    minLength: 32,
+    maxLength: 44,
+    pattern: '^[1-9A-HJ-NP-Za-km-z]{32,44}$',
+});
 
-const DEFINITIONS: Omit<Tool, 'title' | 'annotations'>[] = [
-    {
-        name: 'searchTokens',
-        description:
-            'Search for tokens on pump.fun by name, symbol, or mint address. Returns matching tokens with market data, bonding curve status, and social links.',
-        inputSchema: {
+const integer = (description: string, { min, max, fallback }: { min: number; max: number; fallback: number }) => ({
+    type: 'integer',
+    description,
+    minimum: min,
+    maximum: max,
+    default: fallback,
+});
+
+function tool(name: string, title: string, description: string, inputSchema: Tool['inputSchema']): Tool {
+    return { name, title, description, inputSchema, annotations: { title, ...LIVE_READ } };
+}
+
+export const TOOLS: Tool[] = [
+    tool(
+        'searchTokens',
+        'Search Tokens',
+        'Search for tokens on pump.fun by name, symbol, or mint address. Returns matching tokens with market cap, bonding curve status and creator.',
+        {
             type: 'object',
             properties: {
                 query: {
                     type: 'string',
-                    description: 'Search query — token name, ticker symbol, or Solana mint address',
+                    description: 'Search query: token name, ticker symbol, or Solana mint address',
+                    minLength: 1,
+                    maxLength: LIMITS.queryMaxLength,
                 },
-                limit: {
-                    type: 'number',
-                    description: 'Max results to return (default: 10, max: 50)',
-                },
-                sort: {
-                    type: 'string',
-                    enum: ['market_cap', 'created_timestamp', 'last_reply'],
-                    description: 'Sort order (default: market_cap)',
-                },
-                order: {
-                    type: 'string',
-                    enum: ['asc', 'desc'],
-                    description: 'Sort direction (default: desc)',
-                },
+                limit: integer('Max results to return', LIMITS.search),
+                sort: { type: 'string', enum: [...SEARCH_SORTS], default: 'market_cap', description: 'Sort key' },
+                order: { type: 'string', enum: [...SORT_ORDERS], default: 'desc', description: 'Sort direction' },
             },
             required: ['query'],
         },
-    },
-    {
-        name: 'getTokenDetails',
-        description:
-            'Get detailed information about a specific pump.fun token by its Solana mint address. Includes bonding curve data, social links, creator info, and graduation status.',
-        inputSchema: {
+    ),
+    tool(
+        'getTokenDetails',
+        'Token Details',
+        'Get detailed information about a specific pump.fun token by its Solana mint address: description, social links, creator, market cap and graduation status.',
+        {
+            type: 'object',
+            properties: { mint: address('Solana mint address of the token') },
+            required: ['mint'],
+        },
+    ),
+    tool(
+        'getBondingCurve',
+        'Bonding Curve',
+        'Analyze the bonding curve state for a pump.fun token. Returns virtual/real reserves, current price in SOL, market cap, and graduation progress percentage.',
+        {
+            type: 'object',
+            properties: { mint: address('Solana mint address of the token') },
+            required: ['mint'],
+        },
+    ),
+    tool(
+        'getTokenTrades',
+        'Token Trades',
+        'Get recent trade history for a pump.fun token: buys and sells with SOL and token amounts, trader and time. Paginate with offset.',
+        {
             type: 'object',
             properties: {
-                mint: {
-                    type: 'string',
-                    description: 'Solana mint address of the token',
-                },
+                mint: address('Solana mint address of the token'),
+                limit: integer('Max trades to return', LIMITS.trades),
+                offset: integer('Number of most recent trades to skip', LIMITS.tradesOffset),
             },
             required: ['mint'],
         },
-    },
-    {
-        name: 'getBondingCurve',
-        description:
-            'Analyze the bonding curve state for a pump.fun token. Returns virtual/real reserves, current price in SOL, market cap, graduation progress percentage, and price impact estimates.',
-        inputSchema: {
+    ),
+    tool(
+        'getTrendingTokens',
+        'Top Tokens by Market Cap',
+        'Get the largest pump.fun tokens by market cap right now (graduated and still on the curve).',
+        {
             type: 'object',
             properties: {
-                mint: {
-                    type: 'string',
-                    description: 'Solana mint address of the token',
-                },
-            },
-            required: ['mint'],
-        },
-    },
-    {
-        name: 'getTokenTrades',
-        description:
-            'Get recent trade history for a pump.fun token. Shows buys and sells with amounts, prices, timestamps, and trader addresses.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                mint: {
-                    type: 'string',
-                    description: 'Solana mint address of the token',
-                },
-                limit: {
-                    type: 'number',
-                    description: 'Max trades to return (default: 20, max: 100)',
-                },
-                offset: {
-                    type: 'number',
-                    description: 'Pagination offset (default: 0)',
-                },
-            },
-            required: ['mint'],
-        },
-    },
-    {
-        name: 'getTrendingTokens',
-        description:
-            'Get currently trending tokens on pump.fun. Returns the most active tokens by trading volume and social engagement.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                limit: {
-                    type: 'number',
-                    description: 'Max tokens to return (default: 20, max: 50)',
-                },
-                includeNsfw: {
-                    type: 'boolean',
-                    description: 'Include NSFW tokens (default: false)',
-                },
+                limit: integer('Max tokens to return', LIMITS.list),
+                includeNsfw: { type: 'boolean', default: false, description: 'Include tokens pump.fun marks NSFW' },
             },
         },
-    },
-    {
-        name: 'getNewTokens',
-        description:
-            'Get the most recently created tokens on pump.fun. Useful for discovering new launches.',
-        inputSchema: {
+    ),
+    tool(
+        'getNewTokens',
+        'New Tokens',
+        'Get the most recently created tokens on pump.fun. Useful for discovering new launches.',
+        {
+            type: 'object',
+            properties: { limit: integer('Max tokens to return', LIMITS.list) },
+        },
+    ),
+    tool(
+        'getGraduatedTokens',
+        'Graduated Tokens',
+        'Get graduated pump.fun tokens (bonding curve complete, now trading on an AMM pool: PumpSwap for coins graduated since March 2025, Raydium before), drawn from the 50 largest tokens by market cap.',
+        {
+            type: 'object',
+            properties: { limit: integer('Max tokens to return', LIMITS.list) },
+        },
+    ),
+    tool(
+        'getKingOfTheHill',
+        'King of the Hill',
+        'Get the current "King of the Hill": the highest-market-cap pump.fun token that is still on its bonding curve.',
+        { type: 'object', properties: {} },
+    ),
+    tool(
+        'getCreatorProfile',
+        'Creator Profile',
+        'View tokens created by a specific Solana wallet on pump.fun, with how many graduated. Useful for evaluating a creator\'s track record; the risk note is a heuristic, not a verdict.',
+        {
             type: 'object',
             properties: {
-                limit: {
-                    type: 'number',
-                    description: 'Max tokens to return (default: 20, max: 50)',
-                },
-            },
-        },
-    },
-    {
-        name: 'getGraduatedTokens',
-        description:
-            'Get tokens that have graduated from the pump.fun bonding curve to a Raydium AMM pool. These tokens have reached the ~$69k market cap threshold.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                limit: {
-                    type: 'number',
-                    description: 'Max tokens to return (default: 20, max: 50)',
-                },
-            },
-        },
-    },
-    {
-        name: 'getKingOfTheHill',
-        description:
-            'Get the current "King of the Hill" token — the token with the highest market cap that hasn\'t graduated yet. This is the top bonding curve token.',
-        inputSchema: {
-            type: 'object',
-            properties: {},
-        },
-    },
-    {
-        name: 'getCreatorProfile',
-        description:
-            'View all tokens created by a specific Solana wallet address on pump.fun. Useful for evaluating creator track record and spotting serial rug-pullers.',
-        inputSchema: {
-            type: 'object',
-            properties: {
-                address: {
-                    type: 'string',
-                    description: 'Solana wallet address of the token creator',
-                },
-                limit: {
-                    type: 'number',
-                    description: 'Max tokens to return (default: 20, max: 50)',
-                },
+                address: address('Solana wallet address of the token creator'),
+                limit: integer('Max tokens to return', LIMITS.list),
             },
             required: ['address'],
         },
-    },
-    {
-        name: 'getTokenHolders',
-        description:
-            'Get top token holders and holder distribution analysis for a pump.fun token. Shows concentration risk and whale holdings.',
-        inputSchema: {
+    ),
+    tool(
+        'getTokenHolders',
+        'Token Holders',
+        'Get the largest holders of a pump.fun token (up to 20, from Solana RPC) with a concentration summary.',
+        {
             type: 'object',
             properties: {
-                mint: {
-                    type: 'string',
-                    description: 'Solana mint address of the token',
-                },
-                limit: {
-                    type: 'number',
-                    description: 'Max holders to return (default: 20, max: 100)',
-                },
+                mint: address('Solana mint address of the token'),
+                limit: integer('Max holders to return', LIMITS.holders),
             },
             required: ['mint'],
         },
-    },
+    ),
 ];
-
-export const TOOLS: Tool[] = DEFINITIONS.map((def) => {
-    const title = TITLES[def.name] ?? def.name;
-    return { ...def, title, annotations: { title, ...LIVE_READ } };
-});

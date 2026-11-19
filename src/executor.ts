@@ -1,13 +1,25 @@
 /**
  * Tool executor for the Pump.fun MCP server.
  *
- * Uses pump.fun's public API (frontend-api-v3.pump.fun) for token data
- * and Solana RPC for on-chain bonding curve reads.
+ * Uses pump.fun's public API (PUMP_API_URL) for token data and Solana RPC
+ * (SOLANA_RPC_URL) for on-chain holder reads.
  *
- * All operations are READ-ONLY. No wallet keys needed.
+ * All operations are READ-ONLY. No wallet keys needed. Arguments are validated
+ * before any upstream request is made.
  */
 
-import type { Env, PumpToken, PumpTrade, ToolCallResult } from './types.ts';
+import { getCoin, listCoins, listCreatorCoins, listTrades } from './pumpApi.ts';
+import { LIMITS, SEARCH_SORTS, SORT_ORDERS } from './tools.ts';
+import type { Env, PumpToken, ToolCallResult } from './types.ts';
+import {
+    type Args,
+    optionalBool,
+    optionalEnum,
+    optionalInt,
+    requireAddress,
+    requireString,
+} from './validation.ts';
+import { addressBytes } from './base58.ts';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -34,22 +46,8 @@ function formatTimestamp(ts: number): string {
 /** Graduation threshold: ~85 SOL real reserves ≈ $69k at typical SOL prices */
 const GRADUATION_SOL_THRESHOLD = 85;
 
-async function pumpFetch<T>(env: Env, path: string, params?: Record<string, string>): Promise<T> {
-    const url = new URL(path, env.PUMP_API_URL);
-    if (params) {
-        for (const [k, v] of Object.entries(params)) {
-            url.searchParams.set(k, v);
-        }
-    }
-    const res = await fetch(url.toString(), {
-        headers: { Accept: 'application/json', 'User-Agent': 'pump-fun-mcp/1.0' },
-        signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) {
-        throw new Error(`pump.fun API error: ${res.status} ${res.statusText}`);
-    }
-    return res.json() as Promise<T>;
-}
+// How many top tokens by market cap to scan for graduated / still-bonding ones.
+const SCAN_SIZE = 50;
 
 // ─── Token formatting ───────────────────────────────────────────────────────
 
@@ -80,26 +78,23 @@ function formatToken(t: PumpToken, detailed = false): string {
 
 // ─── Tool implementations ───────────────────────────────────────────────────
 
-async function searchTokens(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const query = args.query as string;
-    const limit = Math.min((args.limit as number) || 10, 50);
-    const sort = (args.sort as string) || 'market_cap';
-    const order = (args.order as string) || 'desc';
+async function searchTokens(args: Args, env: Env): Promise<ToolCallResult> {
+    const query = requireString(args, 'query', LIMITS.queryMaxLength);
+    const limit = optionalInt(args, 'limit', LIMITS.search);
+    const sort = optionalEnum(args, 'sort', SEARCH_SORTS, 'market_cap');
+    const order = optionalEnum(args, 'order', SORT_ORDERS, 'desc');
 
-    // Check if query looks like a mint address (base58, 32-44 chars)
-    if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(query)) {
+    // A query that is a valid address is tried as a mint first.
+    if (addressBytes(query) !== null) {
         try {
-            const token = await pumpFetch<PumpToken>(env, `/coins/${query}`);
+            const token = await getCoin(env, query);
             return text(`Found token by mint address:\n\n${formatToken(token, true)}`);
         } catch {
-            // Not a valid mint — fall through to search
+            // Not a known mint: fall through to text search.
         }
     }
 
-    const tokens = await pumpFetch<PumpToken[]>(env, '/coins', {
+    const tokens = await listCoins(env, {
         searchTerm: query,
         limit: String(limit),
         sort,
@@ -107,7 +102,7 @@ async function searchTokens(
         includeNsfw: 'false',
     });
 
-    if (!tokens || tokens.length === 0) {
+    if (tokens.length === 0) {
         return text(`No tokens found matching "${query}".`);
     }
 
@@ -115,21 +110,14 @@ async function searchTokens(
     return text(`Found ${tokens.length} token(s) matching "${query}":\n\n${results}`);
 }
 
-async function getTokenDetails(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const mint = args.mint as string;
-    const token = await pumpFetch<PumpToken>(env, `/coins/${mint}`);
-    return text(formatToken(token, true));
+async function getTokenDetails(args: Args, env: Env): Promise<ToolCallResult> {
+    const mint = requireAddress(args, 'mint');
+    return text(formatToken(await getCoin(env, mint), true));
 }
 
-async function getBondingCurve(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const mint = args.mint as string;
-    const token = await pumpFetch<PumpToken>(env, `/coins/${mint}`);
+async function getBondingCurve(args: Args, env: Env): Promise<ToolCallResult> {
+    const mint = requireAddress(args, 'mint');
+    const token = await getCoin(env, mint);
 
     if (token.complete) {
         return text(
@@ -170,20 +158,14 @@ async function getBondingCurve(
     return text(lines.join('\n'));
 }
 
-async function getTokenTrades(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const mint = args.mint as string;
-    const limit = Math.min((args.limit as number) || 20, 100);
-    const offset = (args.offset as number) || 0;
+async function getTokenTrades(args: Args, env: Env): Promise<ToolCallResult> {
+    const mint = requireAddress(args, 'mint');
+    const limit = optionalInt(args, 'limit', LIMITS.trades);
+    const offset = optionalInt(args, 'offset', LIMITS.tradesOffset);
 
-    const trades = await pumpFetch<PumpTrade[]>(env, `/coins/${mint}/trades`, {
-        limit: String(limit),
-        offset: String(offset),
-    });
+    const trades = await listTrades(env, mint, limit, offset);
 
-    if (!trades || trades.length === 0) {
+    if (trades.length === 0) {
         return text(`No trades found for mint \`${mint}\`.`);
     }
 
@@ -192,30 +174,27 @@ async function getTokenTrades(
         const sol = (t.sol_amount / 1e9).toFixed(4);
         const tokens = (t.token_amount / 1e6).toFixed(0);
         const time = formatTimestamp(t.timestamp);
-        const user = t.username || `${t.user.slice(0, 4)}...${t.user.slice(-4)}`;
+        const trader = typeof t.user === 'string' ? `${t.user.slice(0, 4)}...${t.user.slice(-4)}` : 'unknown';
+        const user = t.username || trader;
         return `${side} | ${sol} SOL | ${tokens} tokens | ${user} | ${time}`;
     });
 
-    const header = `Recent trades for \`${mint}\` (${trades.length} shown):\n`;
-    return text(header + '\n' + rows.join('\n'));
+    return text(`Recent trades for \`${mint}\` (${trades.length} shown, offset ${offset}):\n\n${rows.join('\n')}`);
 }
 
-async function getTrendingTokens(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const limit = Math.min((args.limit as number) || 20, 50);
-    const includeNsfw = (args.includeNsfw as boolean) || false;
+async function getTrendingTokens(args: Args, env: Env): Promise<ToolCallResult> {
+    const limit = optionalInt(args, 'limit', LIMITS.list);
+    const includeNsfw = optionalBool(args, 'includeNsfw', false);
 
-    const tokens = await pumpFetch<PumpToken[]>(env, '/coins', {
+    const tokens = await listCoins(env, {
         sort: 'market_cap',
         order: 'desc',
         limit: String(limit),
         includeNsfw: String(includeNsfw),
     });
 
-    if (!tokens || tokens.length === 0) {
-        return text('No trending tokens found.');
+    if (tokens.length === 0) {
+        return text('No tokens found.');
     }
 
     const results = tokens
@@ -226,29 +205,27 @@ async function getTrendingTokens(
         })
         .join('\n');
 
-    return text(`🔥 Trending on pump.fun (by market cap):\n\n${results}`);
+    return text(`Top pump.fun tokens by market cap:\n\n${results}`);
 }
 
-async function getNewTokens(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const limit = Math.min((args.limit as number) || 20, 50);
+async function getNewTokens(args: Args, env: Env): Promise<ToolCallResult> {
+    const limit = optionalInt(args, 'limit', LIMITS.list);
 
-    const tokens = await pumpFetch<PumpToken[]>(env, '/coins', {
+    const tokens = await listCoins(env, {
         sort: 'created_timestamp',
         order: 'desc',
         limit: String(limit),
         includeNsfw: 'false',
     });
 
-    if (!tokens || tokens.length === 0) {
+    if (tokens.length === 0) {
         return text('No new tokens found.');
     }
 
     const results = tokens
         .map((t, i) => {
-            const age = Math.floor((Date.now() / 1000 - t.created_timestamp) / 60);
+            const created = t.created_timestamp > 1e12 ? t.created_timestamp / 1000 : t.created_timestamp;
+            const age = Math.max(0, Math.floor((Date.now() / 1000 - created) / 60));
             const ageStr = age < 60 ? `${age}m ago` : `${Math.floor(age / 60)}h ago`;
             const mcap = t.usd_market_cap ? formatUsd(t.usd_market_cap) : 'new';
             return `${i + 1}. 🆕 **${t.name}** (${t.symbol}) — ${mcap} — ${ageStr} | \`${t.mint}\``;
@@ -258,24 +235,22 @@ async function getNewTokens(
     return text(`🆕 Newest tokens on pump.fun:\n\n${results}`);
 }
 
-async function getGraduatedTokens(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const limit = Math.min((args.limit as number) || 20, 50);
+async function getGraduatedTokens(args: Args, env: Env): Promise<ToolCallResult> {
+    const limit = optionalInt(args, 'limit', LIMITS.list);
 
-    const tokens = await pumpFetch<PumpToken[]>(env, '/coins', {
+    // Scan a fixed window and then cut to `limit`, so asking for 5 does not
+    // mean "graduated tokens among the top 5".
+    const tokens = await listCoins(env, {
         sort: 'market_cap',
         order: 'desc',
-        limit: String(limit),
+        limit: String(SCAN_SIZE),
         includeNsfw: 'false',
     });
 
-    // Filter to only graduated tokens
-    const graduated = (tokens || []).filter((t) => t.complete);
+    const graduated = tokens.filter((t) => t.complete).slice(0, limit);
 
     if (graduated.length === 0) {
-        return text('No recently graduated tokens found.');
+        return text(`No graduated tokens among the ${SCAN_SIZE} largest by market cap.`);
     }
 
     const results = graduated
@@ -288,22 +263,19 @@ async function getGraduatedTokens(
     return text(`🎓 Graduated tokens (now on Raydium AMM):\n\n${results}`);
 }
 
-async function getKingOfTheHill(
-    _args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    // Get highest market cap non-graduated token
-    const tokens = await pumpFetch<PumpToken[]>(env, '/coins', {
+async function getKingOfTheHill(_args: Args, env: Env): Promise<ToolCallResult> {
+    // Highest market cap token that has not graduated yet.
+    const tokens = await listCoins(env, {
         sort: 'market_cap',
         order: 'desc',
-        limit: '20',
+        limit: String(SCAN_SIZE),
         includeNsfw: 'false',
     });
 
-    const king = (tokens || []).find((t) => !t.complete);
+    const king = tokens.find((t) => !t.complete);
 
     if (!king) {
-        return text('No King of the Hill found — all top tokens have graduated.');
+        return text(`No King of the Hill found: all of the ${SCAN_SIZE} largest tokens have graduated.`);
     }
 
     const mcap = king.usd_market_cap ? formatUsd(king.usd_market_cap) : '?';
@@ -328,18 +300,13 @@ async function getKingOfTheHill(
     return text(lines.join('\n'));
 }
 
-async function getCreatorProfile(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const address = args.address as string;
-    const limit = Math.min((args.limit as number) || 20, 50);
+async function getCreatorProfile(args: Args, env: Env): Promise<ToolCallResult> {
+    const address = requireAddress(args, 'address');
+    const limit = optionalInt(args, 'limit', LIMITS.list);
 
-    const tokens = await pumpFetch<PumpToken[]>(env, `/coins/user/${address}`, {
-        limit: String(limit),
-    });
+    const tokens = await listCreatorCoins(env, address, limit);
 
-    if (!tokens || tokens.length === 0) {
+    if (tokens.length === 0) {
         return text(`No tokens found created by \`${address}\`.`);
     }
 
@@ -356,9 +323,9 @@ async function getCreatorProfile(
 
     const header = [
         `## Creator Profile: \`${address}\``,
-        `Total Tokens: ${tokens.length} | Graduated: ${graduated} | Active: ${active}`,
+        `Tokens shown: ${tokens.length} | Graduated: ${graduated} | Active: ${active}`,
         '',
-        '### ⚠️ Due Diligence',
+        '### ⚠️ Due Diligence (heuristic, not a verdict)',
         graduated === 0 && tokens.length > 3
             ? '🚩 **Red Flag**: Multiple tokens created, none graduated. Possible serial rug-puller.'
             : graduated > 0
@@ -370,12 +337,9 @@ async function getCreatorProfile(
     return text(header + results);
 }
 
-async function getTokenHolders(
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const mint = args.mint as string;
-    const limit = Math.min((args.limit as number) || 20, 100);
+async function getTokenHolders(args: Args, env: Env): Promise<ToolCallResult> {
+    const mint = requireAddress(args, 'mint');
+    const limit = optionalInt(args, 'limit', LIMITS.holders);
 
     // Pump.fun doesn't have a direct holders endpoint in the public API,
     // so we use Solana RPC to get token accounts
@@ -436,7 +400,7 @@ async function getTokenHolders(
 
 // ─── Router ─────────────────────────────────────────────────────────────────
 
-type ToolHandler = (args: Record<string, unknown>, env: Env) => Promise<ToolCallResult>;
+type ToolHandler = (args: Args, env: Env) => Promise<ToolCallResult>;
 
 const HANDLERS: Record<string, ToolHandler> = {
     searchTokens,
@@ -451,12 +415,8 @@ const HANDLERS: Record<string, ToolHandler> = {
     getTokenHolders,
 };
 
-export async function executeTool(
-    name: string,
-    args: Record<string, unknown>,
-    env: Env,
-): Promise<ToolCallResult> {
-    const handler = HANDLERS[name];
+export async function executeTool(name: string, args: Args, env: Env): Promise<ToolCallResult> {
+    const handler = Object.hasOwn(HANDLERS, name) ? HANDLERS[name] : undefined;
     if (!handler) {
         return errorResult(`Unknown tool: ${name}`);
     }
