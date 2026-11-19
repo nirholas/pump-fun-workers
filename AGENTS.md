@@ -30,6 +30,7 @@ npm install
 | dev | `npm run dev` |
 | lint | `npm run lint` (ESLint + typescript-eslint, strict) |
 | typecheck | `npm run typecheck` (`tsc`, strict, no emit) |
+| test | `npm test` (`node --test`, runs the TypeScript sources directly; every upstream call is stubbed) |
 | bundle check | `npm run build` (`wrangler deploy --dry-run`, deploys nothing) |
 | all of the above | `npm run check` (what CI runs) |
 

@@ -2,14 +2,37 @@
  * Shared types for the Pump.fun MCP server.
  */
 
+/** Worker bindings and variables (see wrangler.toml). */
+export interface Env {
+    SOLANA_RPC_URL: string;
+    PUMP_API_URL: string;
+    /**
+     * Comma-separated browser origins allowed to call /mcp, or `*` for any.
+     * Unset: the built-in allowlist in index.ts.
+     */
+    ALLOWED_ORIGINS?: string;
+}
+
+/** MCP tool annotations: hints about a tool's behaviour (all optional in the spec). */
+export interface ToolAnnotations {
+    title?: string;
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+}
+
 export interface Tool {
     name: string;
+    title: string;
     description: string;
     inputSchema: {
         type: 'object';
         properties: Record<string, unknown>;
         required?: string[];
+        additionalProperties?: boolean;
     };
+    annotations: ToolAnnotations;
 }
 
 export interface ToolCallResult {

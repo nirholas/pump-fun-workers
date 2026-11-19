@@ -7,12 +7,7 @@
  * All operations are READ-ONLY. No wallet keys needed.
  */
 
-import type { PumpToken, PumpTrade, ToolCallResult } from './types.ts';
-
-interface Env {
-    SOLANA_RPC_URL: string;
-    PUMP_API_URL: string;
-}
+import type { Env, PumpToken, PumpTrade, ToolCallResult } from './types.ts';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 

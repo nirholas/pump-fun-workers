@@ -1,266 +1,181 @@
 /**
  * Pump.fun MCP Server — Cloudflare Worker
  *
- * Implements MCP Streamable HTTP transport for AI agents to interact with
- * pump.fun on Solana: token search, bonding curve data, trade history,
- * graduation status, and trending tokens.
+ * Serves the MCP Streamable HTTP transport at /mcp for AI agents to read
+ * pump.fun data on Solana: token search, bonding curve state, trade history,
+ * holders, graduation status and trending tokens.
  *
- * All tools are READ-ONLY for safety. Write operations (buy/sell/create)
- * are excluded — they require wallet signing which must happen client-side.
+ * All tools are READ-ONLY. Nothing here signs or sends a transaction, and the
+ * Worker holds no keys.
+ *
+ * Stateless transport: POST /mcp carries one JSON-RPC message (or a batch) and
+ * is answered with JSON. There are no sessions and no server-initiated
+ * messages, so GET and DELETE on /mcp answer 405, as the spec allows.
  */
 
-import { TOOLS } from './tools.ts';
-import { executeTool } from './executor.ts';
+import { ErrorCode, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS, handleBody, jsonRpcError } from './mcp.ts';
+import type { Env } from './types.ts';
 
-interface Env {
-    SOLANA_RPC_URL: string;
-    PUMP_API_URL: string;
-}
+/** Largest accepted POST body. MCP requests to these tools are a few hundred bytes. */
+export const MAX_BODY_BYTES = 64 * 1024;
 
-// ─── MCP JSON-RPC protocol helpers ─────────────────────────────────────────
+/** Browser origins allowed to call /mcp when ALLOWED_ORIGINS is unset. */
+const DEFAULT_ALLOWED_ORIGINS = ['https://sperax.io', 'https://app.sperax.io', 'https://chat-preview.lobehub.com'];
 
-interface JsonRpcRequest {
-    jsonrpc: '2.0';
-    id?: string | number | null;
-    method: string;
-    params?: Record<string, unknown>;
-}
-
-interface JsonRpcResponse {
-    jsonrpc: '2.0';
-    id: string | number | null;
-    result?: unknown;
-    error?: { code: number; message: string; data?: unknown };
-}
-
-function jsonRpcSuccess(id: string | number | null, result: unknown): JsonRpcResponse {
-    return { jsonrpc: '2.0', id, result };
-}
-
-function jsonRpcError(
-    id: string | number | null,
-    code: number,
-    message: string,
-    data?: unknown,
-): JsonRpcResponse {
-    return { jsonrpc: '2.0', id, error: { code, message, data } };
-}
-
-// ─── MCP Protocol handlers ─────────────────────────────────────────────────
-
-const SERVER_INFO = {
-    name: 'pump-fun-mcp',
-    version: '1.0.0',
+const SECURITY_HEADERS: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
 };
 
-function handleInitialize(id: string | number | null): JsonRpcResponse {
-    return jsonRpcSuccess(id, {
-        protocolVersion: '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: SERVER_INFO,
-    });
+function allowedOrigins(env: Env): Set<string> | '*' {
+    const configured = env.ALLOWED_ORIGINS?.trim();
+    if (!configured) return new Set(DEFAULT_ALLOWED_ORIGINS);
+    if (configured === '*') return '*';
+    return new Set(configured.split(',').map((o) => o.trim()).filter(Boolean));
 }
 
-function handleToolsList(id: string | number | null): JsonRpcResponse {
-    const tools = TOOLS.map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: t.inputSchema,
-    }));
-    return jsonRpcSuccess(id, { tools });
+/**
+ * Origin check required by the Streamable HTTP spec (DNS-rebinding defence).
+ * Requests without an Origin header (non-browser clients) are allowed.
+ */
+function originAllowed(origin: string | null, env: Env): boolean {
+    if (origin === null) return true;
+    const allowed = allowedOrigins(env);
+    return allowed === '*' || allowed.has(origin);
 }
 
-async function handleToolsCall(
-    id: string | number | null,
-    params: Record<string, unknown>,
-    env: Env,
-): Promise<JsonRpcResponse> {
-    const toolName = params.name as string;
-    const args = (params.arguments ?? {}) as Record<string, unknown>;
-
-    const tool = TOOLS.find((t) => t.name === toolName);
-    if (!tool) {
-        return jsonRpcError(id, -32602, `Unknown tool: ${toolName}`);
-    }
-
-    try {
-        const result = await executeTool(toolName, args, env);
-        return jsonRpcSuccess(id, result);
-    } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return jsonRpcSuccess(id, {
-            content: [{ type: 'text', text: `Error: ${message}` }],
-            isError: true,
-        });
-    }
-}
-
-// ─── Request routing ────────────────────────────────────────────────────────
-
-const ALLOWED_ORIGINS = new Set([
-    'https://sperax.io',
-    'https://app.sperax.io',
-    'https://chat-preview.lobehub.com',
-]);
-
-function getCorsHeaders(request?: Request): Record<string, string> {
-    const origin = request?.headers.get('Origin') || '';
-    const allowedOrigin = ALLOWED_ORIGINS.has(origin) ? origin : 'https://sperax.io';
+function corsHeaders(origin: string | null): Record<string, string> {
+    if (origin === null) return {};
     return {
-        'Access-Control-Allow-Origin': allowedOrigin,
-        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, mcp-session-id',
-        'Access-Control-Expose-Headers': 'mcp-session-id',
-        'Vary': 'Origin',
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID',
+        'Access-Control-Max-Age': '86400',
+        Vary: 'Origin',
     };
 }
 
-function corsResponse(status: number, body?: string, extra?: Record<string, string>, request?: Request): Response {
-    return new Response(body ?? null, {
+function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+    return new Response(JSON.stringify(body), {
         status,
-        headers: { ...getCorsHeaders(request), 'Content-Type': 'application/json', ...extra },
+        headers: { ...SECURITY_HEADERS, 'Content-Type': 'application/json', ...headers },
     });
 }
 
-/** Discovery manifest at GET / */
-function handleDiscovery(request?: Request): Response {
-    const manifest = {
-        name: SERVER_INFO.name,
-        version: SERVER_INFO.version,
-        description:
-            'Pump.fun MCP Server — read-only Solana token launchpad data: search tokens, bonding curves, trade history, trending, graduation status.',
-        endpoints: {
-            streamableHttp: '/mcp',
+function empty(status: number, headers: Record<string, string> = {}): Response {
+    return new Response(null, { status, headers: { ...SECURITY_HEADERS, ...headers } });
+}
+
+/** Read the body as text, or null when it is larger than MAX_BODY_BYTES. */
+async function readBody(request: Request): Promise<string | null> {
+    const declared = Number(request.headers.get('Content-Length'));
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return null;
+    if (!request.body) return '';
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX_BODY_BYTES) {
+            await reader.cancel();
+            return null;
+        }
+        chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(bytes);
+}
+
+/** True when the Accept header (if any) admits an application/json response. */
+function acceptsJson(accept: string | null): boolean {
+    if (!accept) return true;
+    return accept
+        .split(',')
+        .map((part) => part.split(';')[0]?.trim().toLowerCase())
+        .some((type) => type === 'application/json' || type === 'application/*' || type === '*/*');
+}
+
+async function handleMcpPost(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
+    const version = request.headers.get('Mcp-Protocol-Version');
+    if (version !== null && !SUPPORTED_PROTOCOL_VERSIONS.includes(version)) {
+        return json(
+            400,
+            jsonRpcError(null, ErrorCode.InvalidRequest, `Unsupported MCP-Protocol-Version: ${version.slice(0, 32)}`),
+            cors,
+        );
+    }
+    const contentType = request.headers.get('Content-Type') ?? '';
+    if (!contentType.toLowerCase().startsWith('application/json')) {
+        return json(415, jsonRpcError(null, ErrorCode.InvalidRequest, 'Content-Type must be application/json'), cors);
+    }
+    if (!acceptsJson(request.headers.get('Accept'))) {
+        return json(406, jsonRpcError(null, ErrorCode.InvalidRequest, 'This server responds with application/json'), cors);
+    }
+    const text = await readBody(request);
+    if (text === null) {
+        return json(413, jsonRpcError(null, ErrorCode.InvalidRequest, `Body exceeds ${MAX_BODY_BYTES} bytes`), cors);
+    }
+    let body: unknown;
+    try {
+        body = JSON.parse(text);
+    } catch {
+        return json(400, jsonRpcError(null, ErrorCode.ParseError, 'Parse error'), cors);
+    }
+    const reply = await handleBody(body, env);
+    // Only notifications and responses: accepted, nothing to return.
+    if (reply === null) return empty(202, cors);
+    return json(200, reply, { ...cors, 'Cache-Control': 'no-store' });
+}
+
+/** Discovery manifest at GET / and /.well-known/mcp(.json). Public metadata. */
+function handleDiscovery(): Response {
+    return json(
+        200,
+        {
+            name: SERVER_INFO.name,
+            version: SERVER_INFO.version,
+            description:
+                'Pump.fun MCP Server — read-only Solana token launchpad data: search tokens, bonding curves, trade history, holders, trending, graduation status.',
+            protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+            endpoints: { streamableHttp: '/mcp' },
         },
-    };
-    return corsResponse(200, JSON.stringify(manifest), undefined, request);
+        { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' },
+    );
 }
 
 export default {
     async fetch(request: Request, env: Env): Promise<Response> {
-        const url = new URL(request.url);
-        const path = url.pathname;
+        const { pathname } = new URL(request.url);
 
-        // CORS preflight
-        if (request.method === 'OPTIONS') {
-            return corsResponse(204, undefined, undefined, request);
+        if (pathname === '/' || pathname === '/.well-known/mcp.json' || pathname === '/.well-known/mcp') {
+            if (request.method === 'GET' || request.method === 'HEAD') return handleDiscovery();
+            if (request.method === 'OPTIONS') {
+                return empty(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET' });
+            }
+            return json(405, { error: 'Method not allowed' }, { Allow: 'GET, HEAD, OPTIONS' });
         }
 
-        // Discovery manifest
-        if (path === '/' || path === '/.well-known/mcp.json' || path === '/.well-known/mcp') {
-            return handleDiscovery(request);
+        if (pathname !== '/mcp') return json(404, { error: 'Not found' });
+
+        const origin = request.headers.get('Origin');
+        if (!originAllowed(origin, env)) return json(403, { error: 'Origin not allowed' });
+        const cors = corsHeaders(origin);
+
+        switch (request.method) {
+            case 'OPTIONS':
+                return empty(204, cors);
+            case 'POST':
+                return handleMcpPost(request, env, cors);
+            default:
+                // No server-to-client stream (GET) and no sessions to end (DELETE).
+                return json(405, { error: 'Method not allowed' }, { ...cors, Allow: 'POST, OPTIONS' });
         }
-
-        // MCP Streamable HTTP endpoint
-        if (path === '/mcp') {
-            if (request.method === 'GET') {
-                // SSE stream — MCP Streamable HTTP spec: server-initiated notifications
-                // For a stateless worker, we open the stream, send a heartbeat comment,
-                // then hold the connection open until the client disconnects.
-                const sessionId = crypto.randomUUID();
-                const { readable, writable } = new TransformStream();
-                const writer = writable.getWriter();
-                const encoder = new TextEncoder();
-
-                // Send initial SSE comment as keepalive and then a server notification
-                (async () => {
-                    try {
-                        // SSE comment (heartbeat)
-                        await writer.write(encoder.encode(': connected\n\n'));
-
-                        // Send a JSON-RPC notification indicating the server is ready
-                        const readyEvent = JSON.stringify({
-                            jsonrpc: '2.0',
-                            method: 'notifications/message',
-                            params: {
-                                level: 'info',
-                                data: `pump-fun-mcp session ${sessionId} ready`,
-                            },
-                        });
-                        await writer.write(
-                            encoder.encode(`event: message\ndata: ${readyEvent}\n\n`),
-                        );
-
-                        // Keep connection alive with periodic heartbeats (every 30s)
-                        // Cloudflare Workers have a max execution time, so this will
-                        // naturally terminate when the worker times out or client disconnects.
-                        const heartbeatInterval = 30_000;
-                        const maxHeartbeats = 10; // ~5 minutes max
-                        for (let i = 0; i < maxHeartbeats; i++) {
-                            await new Promise((r) => setTimeout(r, heartbeatInterval));
-                            await writer.write(encoder.encode(': heartbeat\n\n'));
-                        }
-                    } catch {
-                        // Client disconnected — this is expected
-                    } finally {
-                        try { await writer.close(); } catch { /* already closed */ }
-                    }
-                })();
-
-                return new Response(readable, {
-                    status: 200,
-                    headers: {
-                        ...getCorsHeaders(request),
-                        'Content-Type': 'text/event-stream',
-                        'Cache-Control': 'no-cache',
-                        'Connection': 'keep-alive',
-                        'mcp-session-id': sessionId,
-                    },
-                });
-            }
-
-            if (request.method === 'DELETE') {
-                // Session termination — stateless worker, just accept it
-                return corsResponse(200, JSON.stringify({ ok: true }), undefined, request);
-            }
-
-            if (request.method !== 'POST') {
-                return corsResponse(405, JSON.stringify({ error: 'Method not allowed' }), undefined, request);
-            }
-
-            // Parse JSON-RPC request
-            let rpc: JsonRpcRequest;
-            try {
-                rpc = (await request.json()) as JsonRpcRequest;
-            } catch {
-                return corsResponse(400, JSON.stringify(jsonRpcError(null, -32700, 'Parse error')), undefined, request);
-            }
-
-            if (rpc.jsonrpc !== '2.0' || !rpc.method) {
-                return corsResponse(
-                    400,
-                    JSON.stringify(jsonRpcError(rpc.id ?? null, -32600, 'Invalid Request')),
-                    undefined,
-                    request,
-                );
-            }
-
-            let response: JsonRpcResponse;
-
-            switch (rpc.method) {
-                case 'initialize':
-                    response = handleInitialize(rpc.id ?? null);
-                    break;
-                case 'notifications/initialized':
-                    // Client notification — no response needed for notifications
-                    return corsResponse(204, undefined, undefined, request);
-                case 'tools/list':
-                    response = handleToolsList(rpc.id ?? null);
-                    break;
-                case 'tools/call':
-                    response = await handleToolsCall(rpc.id ?? null, rpc.params ?? {}, env);
-                    break;
-                case 'ping':
-                    response = jsonRpcSuccess(rpc.id ?? null, {});
-                    break;
-                default:
-                    response = jsonRpcError(rpc.id ?? null, -32601, `Method not found: ${rpc.method}`);
-            }
-
-            return corsResponse(200, JSON.stringify(response), undefined, request);
-        }
-
-        // 404 for everything else
-        return corsResponse(404, JSON.stringify({ error: 'Not found' }), undefined, request);
     },
 } satisfies ExportedHandler<Env>;

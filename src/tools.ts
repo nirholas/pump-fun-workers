@@ -6,9 +6,32 @@
  * client-side wallet signing and are intentionally excluded.
  */
 
-import type { Tool } from './types.ts';
+import type { Tool, ToolAnnotations } from './types.ts';
 
-export const TOOLS: Tool[] = [
+// Every tool reads live, changing data from systems outside this Worker and
+// never writes. destructiveHint defaults to true in the MCP spec when omitted,
+// so it is set explicitly.
+const LIVE_READ: ToolAnnotations = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+};
+
+const TITLES: Record<string, string> = {
+    searchTokens: 'Search Tokens',
+    getTokenDetails: 'Token Details',
+    getBondingCurve: 'Bonding Curve',
+    getTokenTrades: 'Token Trades',
+    getTrendingTokens: 'Top Tokens by Market Cap',
+    getNewTokens: 'New Tokens',
+    getGraduatedTokens: 'Graduated Tokens',
+    getKingOfTheHill: 'King of the Hill',
+    getCreatorProfile: 'Creator Profile',
+    getTokenHolders: 'Token Holders',
+};
+
+const DEFINITIONS: Omit<Tool, 'title' | 'annotations'>[] = [
     {
         name: 'searchTokens',
         description:
@@ -185,3 +208,8 @@ export const TOOLS: Tool[] = [
         },
     },
 ];
+
+export const TOOLS: Tool[] = DEFINITIONS.map((def) => {
+    const title = TITLES[def.name] ?? def.name;
+    return { ...def, title, annotations: { title, ...LIVE_READ } };
+});
