@@ -1,14 +1,14 @@
 /**
  * Tool executor for the Pump.fun MCP server.
  *
- * Uses pump.fun's public API (PUMP_API_URL) for token data and Solana RPC
- * (SOLANA_RPC_URL) for on-chain holder reads.
+ * Uses pump.fun's public API (PUMP_API_URL) for listings, search and trades,
+ * and Solana RPC (SOLANA_RPC_URL) for on-chain reads: bonding curves and holders.
  *
  * All operations are READ-ONLY. No wallet keys needed. Arguments are validated
  * before any upstream request is made.
  */
 
-import { getCoin, listCoins, listCreatorCoins, listTrades } from './pumpApi.ts';
+import { UpstreamError, getCoin, listCoins, listCreatorCoins, listTrades } from './pumpApi.ts';
 import { LIMITS, SEARCH_SORTS, SORT_ORDERS } from './tools.ts';
 import type { Env, PumpToken, ToolCallResult } from './types.ts';
 import {
@@ -22,12 +22,27 @@ import {
 import { addressBytes } from './base58.ts';
 import { aggregateHolders, formatTokenAmount, percentOf, topWalletShare } from './holders.ts';
 import {
+    PUMP_AMM_PROGRAM_ID,
+    PUMP_PROGRAM_ID,
+    WSOL_MINT,
     bondingCurveAddress,
     canonicalPoolAddress,
     getMultipleAccounts,
     rpcCall,
     tokenAccountOwner,
 } from './solana.ts';
+import {
+    DOCUMENTED_GLOBAL,
+    GLOBAL_ADDRESS,
+    SOL_DECIMALS,
+    decodeBondingCurve,
+    decodeGlobal,
+    decodeMintDecimals,
+    formatRatio,
+    graduationProgressBps,
+    marketCap,
+    spotPrice,
+} from './curve.ts';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -50,9 +65,6 @@ function formatTimestamp(ts: number): string {
     const ms = ts > 1e12 ? ts : ts * 1000;
     return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z/, ' UTC');
 }
-
-/** Graduation threshold: ~85 SOL real reserves ≈ $69k at typical SOL prices */
-const GRADUATION_SOL_THRESHOLD = 85;
 
 // How many top tokens by market cap to scan for graduated / still-bonding ones.
 const SCAN_SIZE = 50;
@@ -125,45 +137,94 @@ async function getTokenDetails(args: Args, env: Env): Promise<ToolCallResult> {
 
 async function getBondingCurve(args: Args, env: Env): Promise<ToolCallResult> {
     const mint = requireAddress(args, 'mint');
-    const token = await getCoin(env, mint);
+    const [curveAddress, poolAddress] = await Promise.all([bondingCurveAddress(mint), canonicalPoolAddress(mint)]);
 
-    if (token.complete) {
+    // One round trip for everything on-chain, plus the API for the display
+    // name (best effort: the API is often behind a bot challenge).
+    const [accounts, coin] = await Promise.all([
+        getMultipleAccounts(env, [curveAddress, GLOBAL_ADDRESS, mint, poolAddress]),
+        getCoin(env, mint).catch(() => null),
+    ]);
+    const [curveInfo, globalInfo, mintInfo, poolInfo] = accounts;
+
+    // Anyone can send lamports to the PDA address, which creates a
+    // system-owned account there; only a pump-owned account is a curve.
+    if (!curveInfo || curveInfo.owner !== PUMP_PROGRAM_ID) {
+        return text(`\`${mint}\` has no pump.fun bonding curve: it is not a pump.fun token, or not on this network.`);
+    }
+    const curve = decodeBondingCurve(curveInfo.data);
+    if (!curve) throw new UpstreamError('the bonding-curve account could not be decoded');
+    const tokenDecimals = mintInfo ? decodeMintDecimals(mintInfo.data) : null;
+    if (tokenDecimals === null) throw new UpstreamError('the mint account could not be read');
+    const global = (globalInfo?.owner === PUMP_PROGRAM_ID ? decodeGlobal(globalInfo.data) : null) ?? DOCUMENTED_GLOBAL;
+
+    // SOL-paired unless quote_mint says otherwise (no coin to date, but the
+    // program supports it).
+    let quoteUnit = 'SOL';
+    let quoteDecimals = SOL_DECIMALS;
+    if (curve.quoteMint !== null && curve.quoteMint !== WSOL_MINT) {
+        const [quoteInfo] = await getMultipleAccounts(env, [curve.quoteMint]);
+        const decimals = quoteInfo ? decodeMintDecimals(quoteInfo.data) : null;
+        if (decimals === null) throw new UpstreamError('the quote mint account could not be read');
+        quoteUnit = `quote (mint ${curve.quoteMint})`;
+        quoteDecimals = decimals;
+    }
+
+    const title = coin ? `${coin.name} (${coin.symbol})` : `\`${mint}\``;
+    const unit = 10n ** BigInt(quoteDecimals);
+
+    if (curve.complete) {
+        const onPumpSwap = poolInfo?.owner === PUMP_AMM_PROGRAM_ID;
         return text(
-            `**${token.name}** (${token.symbol}) has **graduated** from the bonding curve.\n` +
-            `It now trades on Raydium AMM.\n` +
-            (token.raydium_pool ? `Raydium Pool: \`${token.raydium_pool}\`` : ''),
+            [
+                `## ${title} has graduated`,
+                `Mint: \`${mint}\``,
+                '',
+                'The bonding curve is complete and retired: every curve trade now fails.',
+                onPumpSwap
+                    ? `It trades on its PumpSwap pool \`${poolAddress}\`; price it from the pool, not the curve.`
+                    : 'No canonical PumpSwap pool exists for it: coins that graduated before PumpSwap (March 2025) migrated to Raydium, or the migration has not landed yet.',
+            ].join('\n'),
         );
     }
 
-    const vSol = (token.virtual_sol_reserves || 0) / 1e9;
-    const vToken = (token.virtual_token_reserves || 0) / 1e6;
-    const rSol = (token.real_sol_reserves || 0) / 1e9;
-    const rToken = (token.real_token_reserves || 0) / 1e6;
-    const price = vToken > 0 ? vSol / vToken : 0;
-    const progress = Math.min((rSol / GRADUATION_SOL_THRESHOLD) * 100, 100);
-
+    const progressBps = graduationProgressBps(curve, global);
     const lines = [
-        `## Bonding Curve: ${token.name} (${token.symbol})`,
+        `## Bonding Curve: ${title}`,
         `Mint: \`${mint}\``,
+        `Curve account: \`${curveAddress}\` (read on-chain)`,
         '',
         '### Reserves',
-        `Virtual SOL: ${vSol.toFixed(4)} SOL`,
-        `Virtual Token: ${vToken.toFixed(0)} ${token.symbol}`,
-        `Real SOL: ${rSol.toFixed(4)} SOL`,
-        `Real Token: ${rToken.toFixed(0)} ${token.symbol}`,
+        `Virtual ${quoteUnit}: ${formatRatio(curve.virtualQuoteReserves, unit, 4)}`,
+        `Virtual tokens: ${formatTokenAmount(curve.virtualTokenReserves, tokenDecimals)}`,
+        `Real ${quoteUnit}: ${formatRatio(curve.realQuoteReserves, unit, 4)}`,
+        `Real tokens left on the curve: ${formatTokenAmount(curve.realTokenReserves, tokenDecimals)}`,
         '',
         '### Price & Progress',
-        `Current Price: ${price.toFixed(10)} SOL per ${token.symbol}`,
-        token.usd_market_cap ? `Market Cap: ${formatUsd(token.usd_market_cap)}` : '',
-        `Graduation Progress: ${progress.toFixed(1)}% (${rSol.toFixed(2)} / ${GRADUATION_SOL_THRESHOLD} SOL)`,
-        `Progress Bar: ${'█'.repeat(Math.floor(progress / 5))}${'░'.repeat(20 - Math.floor(progress / 5))} ${progress.toFixed(1)}%`,
+        `Spot price: ${spotPrice(curve, tokenDecimals, quoteDecimals, 12)} ${quoteUnit} per token (virtual quote / virtual token reserves)`,
+        `Market cap: ${marketCap(curve, quoteDecimals, 2)} ${quoteUnit}${coin?.usd_market_cap ? ` (${formatUsd(coin.usd_market_cap)} per pump.fun)` : ''}`,
+        progressBps === null
+            ? 'Graduation progress: unknown (this curve was not created with the standard parameters)'
+            : `Graduation progress: ${formatRatio(progressBps, 100n, 2)}% ${progressBar(progressBps)}`,
+        ...(curve.isMayhemMode ? ['Mayhem mode coin.'] : []),
         '',
         '### ⚠️ Risk Warning',
         'Pump.fun tokens are extremely high risk. Most lose 90%+ of value.',
         'Never invest more than you can afford to lose entirely.',
-    ].filter(Boolean);
+    ];
 
     return text(lines.join('\n'));
+}
+
+/** A 20-cell bar for a 0–10 000 basis-point value. */
+function progressBar(bps: bigint): string {
+    const filled = Number((bps * 20n) / 10_000n);
+    return `${'█'.repeat(filled)}${'░'.repeat(20 - filled)}`;
+}
+
+/** An API reserve figure as bigint, or null unless it is a non-negative safe integer. */
+function apiAmount(value: number | undefined): bigint | null {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null;
 }
 
 async function getTokenTrades(args: Args, env: Env): Promise<ToolCallResult> {
@@ -287,8 +348,26 @@ async function getKingOfTheHill(_args: Args, env: Env): Promise<ToolCallResult> 
     }
 
     const mcap = king.usd_market_cap ? formatUsd(king.usd_market_cap) : '?';
-    const rSol = (king.real_sol_reserves || 0) / 1e9;
-    const progress = Math.min((rSol / GRADUATION_SOL_THRESHOLD) * 100, 100);
+    const realSol = apiAmount(king.real_sol_reserves);
+    const virtualTokens = apiAmount(king.virtual_token_reserves);
+    const realTokens = apiAmount(king.real_token_reserves);
+    const progressBps =
+        virtualTokens !== null && realTokens !== null
+            ? graduationProgressBps(
+                  {
+                      virtualTokenReserves: virtualTokens,
+                      virtualQuoteReserves: 0n,
+                      realTokenReserves: realTokens,
+                      realQuoteReserves: realSol ?? 0n,
+                      tokenTotalSupply: DOCUMENTED_GLOBAL.tokenTotalSupply,
+                      complete: false,
+                      creator: null,
+                      isMayhemMode: false,
+                      quoteMint: null,
+                  },
+                  DOCUMENTED_GLOBAL,
+              )
+            : null;
 
     const lines = [
         `## 👑 King of the Hill`,
@@ -296,8 +375,8 @@ async function getKingOfTheHill(_args: Args, env: Env): Promise<ToolCallResult> 
         `**${king.name}** (${king.symbol})`,
         `Mint: \`${king.mint}\``,
         `Market Cap: ${mcap}`,
-        `Real SOL Reserves: ${rSol.toFixed(4)} SOL`,
-        `Graduation Progress: ${progress.toFixed(1)}%`,
+        realSol !== null ? `Real SOL Reserves: ${formatRatio(realSol, 10n ** BigInt(SOL_DECIMALS), 4)} SOL` : '',
+        progressBps !== null ? `Graduation Progress: ${formatRatio(progressBps, 100n, 2)}%` : '',
         `Created: ${formatTimestamp(king.created_timestamp)}`,
         `Creator: \`${king.creator}\``,
         king.reply_count ? `Community Replies: ${king.reply_count}` : '',

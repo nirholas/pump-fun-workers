@@ -88,7 +88,7 @@ export const TOOLS: Tool[] = [
     tool(
         'getBondingCurve',
         'Bonding Curve',
-        'Analyze the bonding curve state for a pump.fun token. Returns virtual/real reserves, current price in SOL, market cap, and graduation progress percentage.',
+        'Read a pump.fun token\'s bonding-curve account on-chain: virtual and real reserves, spot price (virtual SOL / virtual token reserves), market cap in SOL, and exact graduation progress (share of the curve\'s tokens sold). For a graduated coin it says so and names its PumpSwap pool; price those from the pool instead.',
         {
             type: 'object',
             properties: { mint: address('Solana mint address of the token') },

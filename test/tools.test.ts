@@ -164,3 +164,25 @@ test('searchTokens tries a mint lookup first, then falls back to text search', a
         },
     );
 });
+
+test('getKingOfTheHill reports exact token-based progress from API reserves', async () => {
+    const list = [
+        token({ complete: true }),
+        token({
+            mint: WALLET,
+            complete: false,
+            virtual_token_reserves: 1_064_859_600_000_000,
+            real_token_reserves: 784_959_600_000_000,
+            real_sol_reserves: 229_300_000,
+        }),
+    ];
+    await withFetch(
+        () => jsonResponse(list),
+        async () => {
+            const text = (await call('getKingOfTheHill', {})).content[0]?.text ?? '';
+            assert.match(text, new RegExp(`Mint: \`${WALLET}\``));
+            assert.match(text, /Real SOL Reserves: 0\.2293 SOL/);
+            assert.match(text, /Graduation Progress: 1\.02%/);
+        },
+    );
+});
