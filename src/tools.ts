@@ -6,7 +6,7 @@
  * client-side wallet signing and are intentionally excluded.
  */
 
-import type { Tool } from './types';
+import type { Tool } from './types.ts';
 
 export const TOOLS: Tool[] = [
     {

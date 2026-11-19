@@ -3,20 +3,28 @@
     "name": "pump-fun-mcp",
     "version": "1.0.0",
     "private": true,
-    "description": "Pump.fun MCP Server — Solana token launchpad with bonding curves via Cloudflare Workers",
+    "description": "Pump.fun MCP Server \u2014 Solana token launchpad with bonding curves via Cloudflare Workers",
     "type": "module",
     "main": "src/index.ts",
     "scripts": {
         "dev": "wrangler dev",
         "deploy": "wrangler deploy",
-        "tail": "wrangler tail"
-    },
-    "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.12.1"
+        "tail": "wrangler tail",
+        "typecheck": "tsc -p tsconfig.json",
+        "lint": "eslint .",
+        "build": "wrangler deploy --dry-run --outdir dist",
+        "check": "npm run lint && npm run typecheck && npm run build"
     },
     "devDependencies": {
-        "@cloudflare/workers-types": "^4.20250214.0",
-        "wrangler": "^4.0.0",
-        "typescript": "^5.7.0"
+        "@cloudflare/workers-types": "^5.20261118.1",
+        "@eslint/js": "^9.39.5",
+        "@types/node": "^24.19.2",
+        "eslint": "^9.39.5",
+        "typescript": "^5.7.0",
+        "typescript-eslint": "^8.73.0",
+        "wrangler": "^4.0.0"
+    },
+    "engines": {
+        "node": ">=22.18"
     }
 }

@@ -7,7 +7,7 @@
  * All operations are READ-ONLY. No wallet keys needed.
  */
 
-import type { BondingCurveAnalysis, PumpToken, PumpTrade, ToolCallResult } from './types';
+import type { PumpToken, PumpTrade, ToolCallResult } from './types.ts';
 
 interface Env {
     SOLANA_RPC_URL: string;
@@ -22,10 +22,6 @@ function text(content: string): ToolCallResult {
 
 function errorResult(message: string): ToolCallResult {
     return { content: [{ type: 'text', text: `Error: ${message}` }], isError: true };
-}
-
-function formatSol(lamports: number): string {
-    return (lamports / 1e9).toFixed(6);
 }
 
 function formatUsd(value: number): string {
@@ -206,7 +202,6 @@ async function getTokenTrades(
     });
 
     const header = `Recent trades for \`${mint}\` (${trades.length} shown):\n`;
-    const table = `| Side | SOL | Tokens | Trader | Time |\n|------|-----|--------|--------|------|\n`;
     return text(header + '\n' + rows.join('\n'));
 }
 
@@ -317,7 +312,6 @@ async function getKingOfTheHill(
     }
 
     const mcap = king.usd_market_cap ? formatUsd(king.usd_market_cap) : '?';
-    const vSol = (king.virtual_sol_reserves || 0) / 1e9;
     const rSol = (king.real_sol_reserves || 0) / 1e9;
     const progress = Math.min((rSol / GRADUATION_SOL_THRESHOLD) * 100, 100);
 

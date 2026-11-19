@@ -28,6 +28,10 @@ npm install
 | Task | Command |
 |---|---|
 | dev | `npm run dev` |
+| lint | `npm run lint` (ESLint + typescript-eslint, strict) |
+| typecheck | `npm run typecheck` (`tsc`, strict, no emit) |
+| bundle check | `npm run build` (`wrangler deploy --dry-run`, deploys nothing) |
+| all of the above | `npm run check` (what CI runs) |
 
 Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
 

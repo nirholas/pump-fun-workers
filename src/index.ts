@@ -9,9 +9,8 @@
  * are excluded — they require wallet signing which must happen client-side.
  */
 
-import { type Tool, type ToolCallResult } from './types';
-import { TOOLS } from './tools';
-import { executeTool } from './executor';
+import { TOOLS } from './tools.ts';
+import { executeTool } from './executor.ts';
 
 interface Env {
     SOLANA_RPC_URL: string;
@@ -106,7 +105,7 @@ const ALLOWED_ORIGINS = new Set([
 
 function getCorsHeaders(request?: Request): Record<string, string> {
     const origin = request?.headers.get('Origin') || '';
-    const allowedOrigin = ALLOWED_ORIGINS.has(origin) ? origin : [...ALLOWED_ORIGINS][0];
+    const allowedOrigin = ALLOWED_ORIGINS.has(origin) ? origin : 'https://sperax.io';
     return {
         'Access-Control-Allow-Origin': allowedOrigin,
         'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',

@@ -61,20 +61,3 @@ export interface PumpTrade {
     username?: string;
     profile_image?: string;
 }
-
-/** Bonding curve analysis result */
-export interface BondingCurveAnalysis {
-    mint: string;
-    name: string;
-    symbol: string;
-    virtualSolReserves: number;
-    virtualTokenReserves: number;
-    realSolReserves: number;
-    realTokenReserves: number;
-    currentPriceSol: number;
-    marketCapSol: number;
-    marketCapUsd: number;
-    progressPercent: number;
-    isGraduated: boolean;
-    bondingCurveAddress: string;
-}
