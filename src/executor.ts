@@ -20,6 +20,7 @@ import {
     requireString,
 } from './validation.ts';
 import { addressBytes } from './base58.ts';
+import { clean, finite, formatTimestamp, formatUsd, safeLink } from './format.ts';
 import { aggregateHolders, formatTokenAmount, percentOf, topWalletShare } from './holders.ts';
 import {
     PUMP_AMM_PROGRAM_ID,
@@ -54,41 +55,44 @@ function errorResult(message: string): ToolCallResult {
     return { content: [{ type: 'text', text: `Error: ${message}` }], isError: true };
 }
 
-function formatUsd(value: number): string {
-    if (value >= 1e6) return `$${(value / 1e6).toFixed(2)}M`;
-    if (value >= 1e3) return `$${(value / 1e3).toFixed(2)}K`;
-    return `$${value.toFixed(2)}`;
-}
-
-function formatTimestamp(ts: number): string {
-    // pump.fun timestamps may be in seconds or milliseconds — normalize
-    const ms = ts > 1e12 ? ts : ts * 1000;
-    return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z/, ' UTC');
-}
-
 // How many top tokens by market cap to scan for graduated / still-bonding ones.
 const SCAN_SIZE = 50;
 
 // ─── Token formatting ───────────────────────────────────────────────────────
 
+/** "name (SYMBOL)" from creator-controlled fields, cleaned. */
+function label(t: PumpToken): string {
+    const name = clean(t.name, 64) || 'Unnamed';
+    const symbol = clean(t.symbol, 16);
+    return symbol ? `${name} (${symbol})` : name;
+}
+
 function formatToken(t: PumpToken, detailed = false): string {
     const lines: string[] = [];
-    lines.push(`**${t.name}** (${t.symbol})`);
+    lines.push(`**${label(t)}**`);
     lines.push(`Mint: \`${t.mint}\``);
 
-    if (t.usd_market_cap) lines.push(`Market Cap: ${formatUsd(t.usd_market_cap)}`);
-    lines.push(`Status: ${t.complete ? '🎓 Graduated (on AMM)' : '📈 Bonding Curve'}`);
+    const mcap = finite(t.usd_market_cap);
+    if (mcap) lines.push(`Market Cap: ${formatUsd(mcap)}`);
+    lines.push(`Status: ${t.complete ? '🎓 Graduated (trades on its AMM pool)' : '📈 Bonding Curve'}`);
     lines.push(`Created: ${formatTimestamp(t.created_timestamp)}`);
-    lines.push(`Creator: \`${t.creator}\``);
+    if (typeof t.creator === 'string') lines.push(`Creator: \`${clean(t.creator, 44)}\``);
 
     if (detailed) {
-        if (t.description) lines.push(`Description: ${t.description}`);
-        if (t.website) lines.push(`Website: ${t.website}`);
-        if (t.twitter) lines.push(`Twitter: ${t.twitter}`);
-        if (t.telegram) lines.push(`Telegram: ${t.telegram}`);
-        if (t.reply_count) lines.push(`Replies: ${t.reply_count}`);
-        if (t.raydium_pool) lines.push(`Raydium Pool: \`${t.raydium_pool}\``);
-        if (t.bonding_curve) lines.push(`Bonding Curve: \`${t.bonding_curve}\``);
+        const description = clean(t.description, 500);
+        if (description) lines.push(`Description (written by the creator): ${description}`);
+        for (const [name, value] of [
+            ['Website', t.website],
+            ['Twitter', t.twitter],
+            ['Telegram', t.telegram],
+        ] as const) {
+            const link = safeLink(value);
+            if (link) lines.push(`${name}: ${link}`);
+        }
+        const replies = finite(t.reply_count);
+        if (replies) lines.push(`Replies: ${replies}`);
+        if (typeof t.raydium_pool === 'string') lines.push(`AMM Pool: \`${clean(t.raydium_pool, 44)}\``);
+        if (typeof t.bonding_curve === 'string') lines.push(`Bonding Curve: \`${clean(t.bonding_curve, 44)}\``);
         if (t.king_of_the_hill_timestamp)
             lines.push(`👑 King of the Hill at: ${formatTimestamp(t.king_of_the_hill_timestamp)}`);
     }
@@ -123,11 +127,11 @@ async function searchTokens(args: Args, env: Env): Promise<ToolCallResult> {
     });
 
     if (tokens.length === 0) {
-        return text(`No tokens found matching "${query}".`);
+        return text(`No tokens found matching "${clean(query, 100)}".`);
     }
 
     const results = tokens.map((t, i) => `${i + 1}. ${formatToken(t)}`).join('\n\n---\n\n');
-    return text(`Found ${tokens.length} token(s) matching "${query}":\n\n${results}`);
+    return text(`Found ${tokens.length} token(s) matching "${clean(query, 100)}":\n\n${results}`);
 }
 
 async function getTokenDetails(args: Args, env: Env): Promise<ToolCallResult> {
@@ -170,7 +174,7 @@ async function getBondingCurve(args: Args, env: Env): Promise<ToolCallResult> {
         quoteDecimals = decimals;
     }
 
-    const title = coin ? `${coin.name} (${coin.symbol})` : `\`${mint}\``;
+    const title = coin ? label(coin) : `\`${mint}\``;
     const unit = 10n ** BigInt(quoteDecimals);
 
     if (curve.complete) {
@@ -189,6 +193,7 @@ async function getBondingCurve(args: Args, env: Env): Promise<ToolCallResult> {
     }
 
     const progressBps = graduationProgressBps(curve, global);
+    const usdCap = finite(coin?.usd_market_cap);
     const lines = [
         `## Bonding Curve: ${title}`,
         `Mint: \`${mint}\``,
@@ -202,7 +207,7 @@ async function getBondingCurve(args: Args, env: Env): Promise<ToolCallResult> {
         '',
         '### Price & Progress',
         `Spot price: ${spotPrice(curve, tokenDecimals, quoteDecimals, 12)} ${quoteUnit} per token (virtual quote / virtual token reserves)`,
-        `Market cap: ${marketCap(curve, quoteDecimals, 2)} ${quoteUnit}${coin?.usd_market_cap ? ` (${formatUsd(coin.usd_market_cap)} per pump.fun)` : ''}`,
+        `Market cap: ${marketCap(curve, quoteDecimals, 2)} ${quoteUnit}${usdCap ? ` (${formatUsd(usdCap)} per pump.fun)` : ''}`,
         progressBps === null
             ? 'Graduation progress: unknown (this curve was not created with the standard parameters)'
             : `Graduation progress: ${formatRatio(progressBps, 100n, 2)}% ${progressBar(progressBps)}`,
@@ -240,11 +245,14 @@ async function getTokenTrades(args: Args, env: Env): Promise<ToolCallResult> {
 
     const rows = trades.map((t) => {
         const side = t.is_buy ? '🟢 BUY' : '🔴 SELL';
-        const sol = (t.sol_amount / 1e9).toFixed(4);
-        const tokens = (t.token_amount / 1e6).toFixed(0);
+        const lamports = finite(t.sol_amount);
+        const rawTokens = finite(t.token_amount);
+        const sol = lamports === null ? '?' : (lamports / 1e9).toFixed(4);
+        // pump.fun coins have 6 decimals.
+        const tokens = rawTokens === null ? '?' : (rawTokens / 1e6).toFixed(0);
         const time = formatTimestamp(t.timestamp);
-        const trader = typeof t.user === 'string' ? `${t.user.slice(0, 4)}...${t.user.slice(-4)}` : 'unknown';
-        const user = t.username || trader;
+        const trader = typeof t.user === 'string' ? clean(t.user, 44) : 'unknown';
+        const user = clean(t.username, 32) || trader;
         return `${side} | ${sol} SOL | ${tokens} tokens | ${user} | ${time}`;
     });
 
@@ -268,9 +276,10 @@ async function getTrendingTokens(args: Args, env: Env): Promise<ToolCallResult> 
 
     const results = tokens
         .map((t, i) => {
-            const mcap = t.usd_market_cap ? formatUsd(t.usd_market_cap) : '?';
+            const usd = finite(t.usd_market_cap);
+            const mcap = usd ? formatUsd(usd) : '?';
             const status = t.complete ? '🎓' : '📈';
-            return `${i + 1}. ${status} **${t.name}** (${t.symbol}) — ${mcap} | \`${t.mint}\``;
+            return `${i + 1}. ${status} **${label(t)}** — ${mcap} | \`${t.mint}\``;
         })
         .join('\n');
 
@@ -293,11 +302,13 @@ async function getNewTokens(args: Args, env: Env): Promise<ToolCallResult> {
 
     const results = tokens
         .map((t, i) => {
-            const created = t.created_timestamp > 1e12 ? t.created_timestamp / 1000 : t.created_timestamp;
-            const age = Math.max(0, Math.floor((Date.now() / 1000 - created) / 60));
-            const ageStr = age < 60 ? `${age}m ago` : `${Math.floor(age / 60)}h ago`;
-            const mcap = t.usd_market_cap ? formatUsd(t.usd_market_cap) : 'new';
-            return `${i + 1}. 🆕 **${t.name}** (${t.symbol}) — ${mcap} — ${ageStr} | \`${t.mint}\``;
+            const ts = finite(t.created_timestamp);
+            const created = ts === null ? null : ts > 1e12 ? ts / 1000 : ts;
+            const age = created === null ? null : Math.max(0, Math.floor((Date.now() / 1000 - created) / 60));
+            const ageStr = age === null ? 'age unknown' : age < 60 ? `${age}m ago` : `${Math.floor(age / 60)}h ago`;
+            const usd = finite(t.usd_market_cap);
+            const mcap = usd ? formatUsd(usd) : 'new';
+            return `${i + 1}. 🆕 **${label(t)}** — ${mcap} — ${ageStr} | \`${t.mint}\``;
         })
         .join('\n');
 
@@ -324,12 +335,14 @@ async function getGraduatedTokens(args: Args, env: Env): Promise<ToolCallResult>
 
     const results = graduated
         .map((t, i) => {
-            const mcap = t.usd_market_cap ? formatUsd(t.usd_market_cap) : '?';
-            return `${i + 1}. 🎓 **${t.name}** (${t.symbol}) — ${mcap} | \`${t.mint}\`${t.raydium_pool ? ` | Pool: \`${t.raydium_pool}\`` : ''}`;
+            const usd = finite(t.usd_market_cap);
+            const mcap = usd ? formatUsd(usd) : '?';
+            const pool = typeof t.raydium_pool === 'string' ? ` | Pool: \`${clean(t.raydium_pool, 44)}\`` : '';
+            return `${i + 1}. 🎓 **${label(t)}** — ${mcap} | \`${t.mint}\`${pool}`;
         })
         .join('\n');
 
-    return text(`🎓 Graduated tokens (now on Raydium AMM):\n\n${results}`);
+    return text(`🎓 Graduated tokens (trading on their AMM pool):\n\n${results}`);
 }
 
 async function getKingOfTheHill(_args: Args, env: Env): Promise<ToolCallResult> {
@@ -347,7 +360,8 @@ async function getKingOfTheHill(_args: Args, env: Env): Promise<ToolCallResult> 
         return text(`No King of the Hill found: all of the ${SCAN_SIZE} largest tokens have graduated.`);
     }
 
-    const mcap = king.usd_market_cap ? formatUsd(king.usd_market_cap) : '?';
+    const kingUsd = finite(king.usd_market_cap);
+    const mcap = kingUsd ? formatUsd(kingUsd) : '?';
     const realSol = apiAmount(king.real_sol_reserves);
     const virtualTokens = apiAmount(king.virtual_token_reserves);
     const realTokens = apiAmount(king.real_token_reserves);
@@ -372,14 +386,14 @@ async function getKingOfTheHill(_args: Args, env: Env): Promise<ToolCallResult> 
     const lines = [
         `## 👑 King of the Hill`,
         '',
-        `**${king.name}** (${king.symbol})`,
+        `**${label(king)}**`,
         `Mint: \`${king.mint}\``,
         `Market Cap: ${mcap}`,
         realSol !== null ? `Real SOL Reserves: ${formatRatio(realSol, 10n ** BigInt(SOL_DECIMALS), 4)} SOL` : '',
         progressBps !== null ? `Graduation Progress: ${formatRatio(progressBps, 100n, 2)}%` : '',
         `Created: ${formatTimestamp(king.created_timestamp)}`,
-        `Creator: \`${king.creator}\``,
-        king.reply_count ? `Community Replies: ${king.reply_count}` : '',
+        typeof king.creator === 'string' ? `Creator: \`${clean(king.creator, 44)}\`` : '',
+        finite(king.reply_count) ? `Community Replies: ${king.reply_count}` : '',
         '',
         `_The King of the Hill is the highest market cap token still on the bonding curve._`,
     ].filter(Boolean);
@@ -402,9 +416,10 @@ async function getCreatorProfile(args: Args, env: Env): Promise<ToolCallResult> 
 
     const results = tokens
         .map((t, i) => {
-            const mcap = t.usd_market_cap ? formatUsd(t.usd_market_cap) : '?';
+            const usd = finite(t.usd_market_cap);
+            const mcap = usd ? formatUsd(usd) : '?';
             const status = t.complete ? '🎓' : '📈';
-            return `${i + 1}. ${status} **${t.name}** (${t.symbol}) — ${mcap}`;
+            return `${i + 1}. ${status} **${label(t)}** — ${mcap}`;
         })
         .join('\n');
 
