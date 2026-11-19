@@ -34,6 +34,9 @@ export const ErrorCode = {
 
 export type JsonRpcId = string | number | null;
 
+/** Largest accepted POST body. MCP requests to these tools are a few hundred bytes. */
+export const MAX_BODY_BYTES = 64 * 1024;
+
 // Each tools/call fans out to upstream APIs, so a batch is capped to keep one
 // HTTP request from turning into an unbounded number of upstream calls.
 export const MAX_BATCH = 16;

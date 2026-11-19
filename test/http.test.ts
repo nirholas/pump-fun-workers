@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAX_BODY_BYTES } from '../src/index.ts';
-import { LATEST_PROTOCOL_VERSION, MAX_BATCH } from '../src/mcp.ts';
+import * as entry from '../src/index.ts';
+import { LATEST_PROTOCOL_VERSION, MAX_BATCH, MAX_BODY_BYTES } from '../src/mcp.ts';
 import { makeEnv, mcpRequest, noNetwork, send, withFetch } from './helpers.ts';
 
 const INIT = {
@@ -14,6 +14,10 @@ const INIT = {
     method: 'initialize',
     params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } },
 };
+
+test('the entry module exports only the default handler (workerd rejects other exports)', () => {
+    assert.deepEqual(Object.keys(entry), ['default']);
+});
 
 test('initialize echoes a supported protocol version and advertises tools', async () => {
     const res = await send(mcpRequest(INIT));

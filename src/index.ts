@@ -13,11 +13,11 @@
  * messages, so GET and DELETE on /mcp answer 405, as the spec allows.
  */
 
-import { ErrorCode, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS, handleBody, jsonRpcError } from './mcp.ts';
+import { ErrorCode, MAX_BODY_BYTES, SERVER_INFO, SUPPORTED_PROTOCOL_VERSIONS, handleBody, jsonRpcError } from './mcp.ts';
 import type { Env } from './types.ts';
 
-/** Largest accepted POST body. MCP requests to these tools are a few hundred bytes. */
-export const MAX_BODY_BYTES = 64 * 1024;
+// This is the Worker entry module: workerd treats every named export as an
+// entrypoint, so it must export nothing but the default handler.
 
 /** Browser origins allowed to call /mcp when ALLOWED_ORIGINS is unset. */
 const DEFAULT_ALLOWED_ORIGINS = ['https://sperax.io', 'https://app.sperax.io', 'https://chat-preview.lobehub.com'];
