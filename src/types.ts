@@ -11,6 +11,11 @@ export interface Env {
      * Unset: the built-in allowlist in index.ts.
      */
     ALLOWED_ORIGINS?: string;
+    /**
+     * Workers Rate Limiting binding, keyed per client IP on POST /mcp.
+     * Optional: without it requests are not rate limited.
+     */
+    RATE_LIMITER?: RateLimit;
 }
 
 /** MCP tool annotations: hints about a tool's behaviour (all optional in the spec). */

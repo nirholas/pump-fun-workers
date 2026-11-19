@@ -102,7 +102,24 @@ function acceptsJson(accept: string | null): boolean {
         .some((type) => type === 'application/json' || type === 'application/*' || type === '*/*');
 }
 
+/** Seconds a rate-limited client is told to wait; matches the limiter period. */
+const RATE_LIMIT_RETRY_AFTER = '60';
+
+async function rateLimited(request: Request, env: Env): Promise<boolean> {
+    if (!env.RATE_LIMITER) return false;
+    // CF-Connecting-IP is set by Cloudflare's edge and cannot be forged by the client.
+    const key = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+    const { success } = await env.RATE_LIMITER.limit({ key });
+    return !success;
+}
+
 async function handleMcpPost(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
+    if (await rateLimited(request, env)) {
+        return json(429, jsonRpcError(null, ErrorCode.InvalidRequest, 'Rate limit exceeded'), {
+            ...cors,
+            'Retry-After': RATE_LIMIT_RETRY_AFTER,
+        });
+    }
     const version = request.headers.get('Mcp-Protocol-Version');
     if (version !== null && !SUPPORTED_PROTOCOL_VERSIONS.includes(version)) {
         return json(

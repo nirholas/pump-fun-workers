@@ -217,3 +217,23 @@ test('tools/call rejects an unknown tool or non-object arguments with -32602', a
         }
     });
 });
+
+test('the rate limiter is consulted per client IP and a refusal is a 429', async () => {
+    const keys: string[] = [];
+    let allow = true;
+    const limiter = {
+        async limit({ key }: { key: string }) {
+            keys.push(key);
+            return { success: allow };
+        },
+    };
+    const env = makeEnv({ RATE_LIMITER: limiter });
+    const ping = { jsonrpc: '2.0', id: 1, method: 'ping' };
+    const ok = await send(mcpRequest(ping, { headers: { 'CF-Connecting-IP': '203.0.113.7' } }), env);
+    assert.equal(ok.status, 200);
+    allow = false;
+    const limited = await send(mcpRequest(ping, { headers: { 'CF-Connecting-IP': '203.0.113.7' } }), env);
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get('Retry-After'), '60');
+    assert.deepEqual(keys, ['203.0.113.7', '203.0.113.7']);
+});

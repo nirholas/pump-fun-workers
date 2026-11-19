@@ -24,7 +24,15 @@ SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com"
 # Pump.fun API (public, no key needed for reads)
 PUMP_API_URL = "https://frontend-api-v3.pump.fun"
 
-# Optional: bind a KV namespace for caching
-# [[kv_namespaces]]
-# binding = "CACHE"
-# id = "your-kv-namespace-id"
+# Comma-separated browser origins allowed to call /mcp ("*" for any). Unset:
+# the allowlist built into src/index.ts. Non-browser clients send no Origin
+# and are unaffected.
+# ALLOWED_ORIGINS = "https://sperax.io,https://app.sperax.io"
+
+# Per-IP rate limit on POST /mcp (Workers Rate Limiting binding). Each tool call
+# fans out to the pump.fun API and Solana RPC, so this protects both quotas.
+# namespace_id is any integer you choose, unique within your account.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }
