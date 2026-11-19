@@ -161,7 +161,7 @@ export const TOOLS: Tool[] = [
     tool(
         'getTokenHolders',
         'Token Holders',
-        'Get the largest holders of a pump.fun token (up to 20, from Solana RPC) with a concentration summary.',
+        'Get the largest holders of a pump.fun token from Solana RPC: owner wallets with each one\'s share of total supply, the bonding-curve and PumpSwap pool vaults labelled, and the combined share of the 5 largest wallets. RPC exposes only the 20 largest token accounts.',
         {
             type: 'object',
             properties: {

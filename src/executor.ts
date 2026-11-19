@@ -20,6 +20,14 @@ import {
     requireString,
 } from './validation.ts';
 import { addressBytes } from './base58.ts';
+import { aggregateHolders, formatTokenAmount, percentOf, topWalletShare } from './holders.ts';
+import {
+    bondingCurveAddress,
+    canonicalPoolAddress,
+    getMultipleAccounts,
+    rpcCall,
+    tokenAccountOwner,
+} from './solana.ts';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -337,65 +345,69 @@ async function getCreatorProfile(args: Args, env: Env): Promise<ToolCallResult> 
     return text(header + results);
 }
 
+interface LargestAccountsResult {
+    value: { address: string; amount: string; decimals: number }[];
+}
+
+interface TokenSupplyResult {
+    value: { amount: string; decimals: number };
+}
+
 async function getTokenHolders(args: Args, env: Env): Promise<ToolCallResult> {
     const mint = requireAddress(args, 'mint');
     const limit = optionalInt(args, 'limit', LIMITS.holders);
 
-    // Pump.fun doesn't have a direct holders endpoint in the public API,
-    // so we use Solana RPC to get token accounts
-    try {
-        const rpcPayload = {
-            jsonrpc: '2.0',
-            id: 1,
-            method: 'getTokenLargestAccounts',
-            params: [mint],
-        };
+    // pump.fun's public API has no holders endpoint, so read the chain: the
+    // largest token accounts, the total supply, and who owns each account.
+    const [largest, supply, curve, pool] = await Promise.all([
+        rpcCall<LargestAccountsResult>(env, 'getTokenLargestAccounts', [mint, { commitment: 'confirmed' }]),
+        rpcCall<TokenSupplyResult>(env, 'getTokenSupply', [mint, { commitment: 'confirmed' }]),
+        bondingCurveAddress(mint),
+        canonicalPoolAddress(mint),
+    ]);
 
-        const res = await fetch(env.SOLANA_RPC_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(rpcPayload),
-            signal: AbortSignal.timeout(10_000),
-        });
-
-        const data = (await res.json()) as {
-            result?: { value: Array<{ address: string; amount: string; decimals: number; uiAmount: number }> };
-            error?: { message: string };
-        };
-
-        if (data.error) {
-            return errorResult(`Solana RPC error: ${data.error.message}`);
-        }
-
-        const accounts = data.result?.value || [];
-        if (accounts.length === 0) {
-            return text(`No holders found for mint \`${mint}\`.`);
-        }
-
-        // Calculate total supply from all accounts
-        const totalAmount = accounts.reduce((sum, a) => sum + a.uiAmount, 0);
-
-        const rows = accounts.slice(0, limit).map((a, i) => {
-            const pct = totalAmount > 0 ? ((a.uiAmount / totalAmount) * 100).toFixed(2) : '?';
-            const shortAddr = `${a.address.slice(0, 4)}...${a.address.slice(-4)}`;
-            return `${i + 1}. \`${shortAddr}\` — ${a.uiAmount.toFixed(0)} tokens (${pct}%)`;
-        });
-
-        // Concentration analysis
-        const top5Pct = accounts
-            .slice(0, 5)
-            .reduce((sum, a) => sum + (totalAmount > 0 ? (a.uiAmount / totalAmount) * 100 : 0), 0);
-        const concentrationWarning =
-            top5Pct > 50
-                ? `🚩 **High Concentration**: Top 5 holders control ${top5Pct.toFixed(1)}% of supply.`
-                : `✅ Top 5 holders control ${top5Pct.toFixed(1)}% — moderate distribution.`;
-
-        return text(
-            `## Token Holders: \`${mint}\`\n\n${concentrationWarning}\n\n${rows.join('\n')}`,
-        );
-    } catch (err) {
-        return errorResult(`Failed to fetch holders: ${err instanceof Error ? err.message : String(err)}`);
+    const accounts = largest.value.filter((a) => typeof a.address === 'string' && /^\d+$/.test(a.amount));
+    if (accounts.length === 0) {
+        return text(`No holders found for mint \`${mint}\`.`);
     }
+    const totalSupply = BigInt(supply.value.amount);
+    const decimals = supply.value.decimals;
+
+    const infos = await getMultipleAccounts(env, accounts.map((a) => a.address));
+    const holders = aggregateHolders(
+        accounts.map((a, i) => {
+            const info = infos[i];
+            return { address: a.address, owner: info ? tokenAccountOwner(info.data) : null, amount: BigInt(a.amount) };
+        }),
+        new Map([
+            [curve, 'pump.fun bonding curve (unsold supply)'],
+            [pool, 'PumpSwap pool liquidity'],
+        ]),
+    );
+
+    const rows = holders.slice(0, limit).map((h, i) => {
+        const label = h.label ? ` — ${h.label}` : '';
+        return `${i + 1}. \`${h.holder}\` — ${formatTokenAmount(h.amount, decimals)} tokens (${percentOf(h.amount, totalSupply)}% of supply)${label}`;
+    });
+
+    const top5 = topWalletShare(holders, totalSupply, 5);
+    const top5Number = Number(top5);
+    const concentration =
+        Number.isFinite(top5Number) && top5Number > 50
+            ? `🚩 **High concentration**: the 5 largest wallets hold ${top5}% of total supply.`
+            : `The 5 largest wallets hold ${top5}% of total supply.`;
+
+    return text(
+        [
+            `## Token Holders: \`${mint}\``,
+            '',
+            concentration,
+            'Program vaults (bonding curve, PumpSwap pool) are labelled and excluded from that figure. ' +
+                'Holders are grouped by owner wallet; only the 20 largest token accounts are visible over RPC.',
+            '',
+            rows.join('\n'),
+        ].join('\n'),
+    );
 }
 
 // ─── Router ─────────────────────────────────────────────────────────────────
