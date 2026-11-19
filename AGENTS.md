@@ -12,10 +12,13 @@ A Cloudflare Worker that implements the MCP Streamable HTTP transport for AI age
 
 ## Repository layout
 
-- `src/`
-- `README.md`
-- `LICENSE`
-- `package.json`
+- `src/index.ts`: HTTP transport (routing, Origin, limits, rate limiting)
+- `src/mcp.ts`: JSON-RPC handling and MCP methods
+- `src/tools.ts`, `src/executor.ts`, `src/validation.ts`: tool schemas, handlers, argument checks
+- `src/pumpApi.ts`, `src/solana.ts`: pump.fun API and Solana RPC clients (PDA derivation lives in `solana.ts`)
+- `src/curve.ts`, `src/holders.ts`, `src/format.ts`: bonding-curve decoding and math, holder arithmetic, output hygiene
+- `test/`: `node --test` suites; every upstream call is stubbed
+- `wrangler.toml`, `README.md`, `LICENSE`, `package.json`
 
 ## Setup
 
@@ -39,7 +42,8 @@ Run the test and lint commands above before you consider a change finished. If a
 ## Conventions
 
 - TypeScript runs in strict mode; do not loosen `tsconfig.json` to make an error go away.
-- `.env` files are gitignored; never commit credentials, and read configuration from environment variables.
+- `.env` and `.dev.vars` are gitignored; never commit credentials. A keyed `SOLANA_RPC_URL` belongs in a Wrangler secret, not in `wrangler.toml`.
+- Everything is read-only. Never add a tool that signs or sends a transaction, and validate every argument in `validation.ts` before it reaches an upstream request.
 - Commit messages follow Conventional Commits (`type(scope): summary`), matching the existing history.
 - Read the surrounding code before adding to it, and match its naming, file organisation and error-handling style.
 - Keep `README.md` accurate: if a change alters behaviour, commands or configuration, update the docs in the same commit.

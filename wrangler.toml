@@ -19,7 +19,9 @@ compatibility_flags = ["nodejs_compat"]
 # route = { pattern = "pump-fun-mcp.*.workers.dev/*", custom_domain = false }
 
 [vars]
-# Solana RPC — use a premium endpoint for production
+# Solana RPC. The public endpoint rate-limits getTokenLargestAccounts heavily;
+# use a paid endpoint in production. A URL that carries an API key is a
+# credential: delete this line and run `npx wrangler secret put SOLANA_RPC_URL`.
 SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com"
 # Pump.fun API (public, no key needed for reads)
 PUMP_API_URL = "https://frontend-api-v3.pump.fun"

@@ -9,7 +9,9 @@ pump-fun-workers is an open-source repository by nirholas, part of the three.ws 
 - [README](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md): install, usage and reference
 - [Tools (10 read-only tools)](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#tools-10-read-only-tools)
 - [Deploy](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#deploy)
+- [Configuration](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#configuration)
 - [Connect from SperaxOS](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#connect-from-speraxos)
+- [Transport behaviour](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#transport-behaviour)
 - [Development](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#development)
 - [Architecture](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#architecture)
 - [AGENTS.md](https://github.com/nirholas/pump-fun-workers/blob/HEAD/AGENTS.md): guidance for coding agents

@@ -19,7 +19,7 @@ npx wrangler dev          # local server, http://localhost:8787
 npx wrangler deploy       # or deploy to your Cloudflare account
 ```
 
-`wrangler.toml` sets two variables you can override: `SOLANA_RPC_URL` (default `https://api.mainnet-beta.solana.com`, use a paid RPC for real use) and `PUMP_API_URL` (default `https://frontend-api-v3.pump.fun`). Deploying needs a Cloudflare account and `npx wrangler login`; get the user's go-ahead before deploying.
+`wrangler.toml` sets `SOLANA_RPC_URL` (default `https://api.mainnet-beta.solana.com`, which rate-limits holder lookups; use a paid RPC for real use, stored with `npx wrangler secret put SOLANA_RPC_URL` when it carries a key) and `PUMP_API_URL` (default `https://frontend-api-v3.pump.fun`). Optional: `ALLOWED_ORIGINS` for browser clients, and the `RATE_LIMITER` binding (60 requests per minute per IP). Deploying needs a Cloudflare account and `npx wrangler login`; get the user's go-ahead before deploying.
 
 Once running, add it to Claude Code:
 
@@ -31,14 +31,16 @@ Use the deployed URL instead for a hosted Worker. `GET /` (also `/.well-known/mc
 
 ## Tools
 
-- `searchTokens`: `query` (required), `limit` (default 10, max 50), `sort` (`market_cap`, `created_timestamp`, `last_reply`), `order` (`asc`, `desc`).
+Addresses must be base58 Solana keys and counts are bounded integers; bad arguments come back as a tool error naming the problem.
+
+- `searchTokens`: `query` (required, up to 100 characters), `limit` (default 10, max 50), `sort` (`market_cap`, `created_timestamp`, `last_reply`), `order` (`asc`, `desc`).
 - `getTokenDetails`: `mint`.
-- `getBondingCurve`: `mint`. Reserves, price in SOL, market cap, graduation percentage, price impact estimates.
-- `getTokenTrades`: `mint`, `limit`, `offset`.
-- `getTrendingTokens`, `getNewTokens`, `getGraduatedTokens`: `limit`.
+- `getBondingCurve`: `mint`. Read on-chain: reserves, spot price and market cap in SOL, exact graduation progress. For a graduated coin it names the PumpSwap pool instead.
+- `getTokenTrades`: `mint`, `limit` (1-100, default 20), `offset` (0-10000).
+- `getTrendingTokens` (`limit`, `includeNsfw`), `getNewTokens` and `getGraduatedTokens` (`limit`, 1-50, default 20).
 - `getKingOfTheHill`: no arguments.
-- `getCreatorProfile`: `address` (required), `limit`. Includes rug-pull risk flags.
-- `getTokenHolders`: `mint`, `limit`. Top holders with concentration analysis.
+- `getCreatorProfile`: `address` (required), `limit`. Includes a heuristic risk note.
+- `getTokenHolders`: `mint`, `limit` (1-20). Owner wallets with their share of total supply; bonding-curve and PumpSwap pool vaults are labelled.
 
 ## Raw example
 
