@@ -1,11 +1,28 @@
-# Pump.fun MCP Server 
+# pump-fun-workers: Pump.fun MCP Server on Cloudflare Workers
 
-<!-- three.ws:badges -->
-[![GitHub stars](https://img.shields.io/github/stars/nirholas/pump-fun-workers?style=flat&logo=github)](https://github.com/nirholas/pump-fun-workers/stargazers) [![Last commit](https://img.shields.io/github/last-commit/nirholas/pump-fun-workers?style=flat)](https://github.com/nirholas/pump-fun-workers/commits) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat)](https://github.com/nirholas/pump-fun-workers/pulls) [![AI agent friendly](https://img.shields.io/badge/AI%20agents-AGENTS.md%20%2B%20llms.txt-6d5dfc?style=flat)](https://github.com/nirholas/pump-fun-workers/blob/HEAD/AGENTS.md)
-<!-- /three.ws:badges -->
+pump-fun-workers is a Cloudflare Worker that serves ten read-only pump.fun tools to AI agents over the [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http) transport: token search, bonding curves read on-chain, trades, holders, trending and new tokens, and creator profiles. It reads the pump.fun API and Solana RPC, holds no keys, and cannot buy, sell or launch anything. It is stateless: every request is answered on its own, with no sessions.
 
+There is no public hosted instance. Run it locally or deploy it to your own Cloudflare account:
 
-A Cloudflare Worker that implements the [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http) transport for AI agents to read pump.fun data on Solana. It is stateless: every request is answered on its own, with no sessions.
+```bash
+git clone https://github.com/nirholas/pump-fun-workers.git
+cd pump-fun-workers && npm install
+npx wrangler dev        # http://localhost:8787, MCP endpoint at /mcp
+```
+
+Add it to Claude Code, then ask about a pump.fun mint:
+
+```bash
+claude mcp add --transport http pump-fun http://localhost:8787/mcp
+```
+
+Or call it directly (replace `<mint address>`):
+
+```bash
+curl -X POST http://localhost:8787/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getBondingCurve","arguments":{"mint":"<mint address>"}}}'
+```
 
 ## Tools (10 read-only tools)
 
@@ -49,25 +66,18 @@ npx wrangler deploy
 
 ### Custom domain
 
-To serve at `pump-fun-sdk.modelcontextprotocol.name` (or any subdomain):
+To serve the Worker at your own subdomain:
 
 1. Add a CNAME record in Cloudflare DNS pointing to your Worker
 2. Add a Custom Domain in the Cloudflare dashboard under Workers, pump-fun-mcp, Settings, Domains & Routes
 
-Or for the path-based gateway pattern (`modelcontextprotocol.name/mcp/pump-fun-sdk`):
+Or for a path-based gateway, uncomment the `[route]` section in `wrangler.toml`, set your own pattern, and redeploy.
 
-1. Uncomment the `[route]` section in `wrangler.toml`
-2. Redeploy
+## Connect from an MCP client
 
-## Connect from SperaxOS
+Any client that supports remote MCP servers over Streamable HTTP can use the Worker's `/mcp` URL (`http://localhost:8787/mcp` locally, or your deployed URL). From Claude Code: `claude mcp add --transport http pump-fun https://<your-worker>/mcp`.
 
-The server is registered in `cryptoMcpData.ts` and appears in the MCP marketplace. Users can also add it manually:
-
-```
-https://pump-fun-sdk.modelcontextprotocol.name/mcp
-```
-
-From Claude Code: `claude mcp add --transport http pump-fun https://<your-worker>/mcp`.
+Browser-based clients are subject to the Origin allowlist. With `ALLOWED_ORIGINS` unset it contains `https://sperax.io`, `https://app.sperax.io` and `https://chat-preview.lobehub.com`; set `ALLOWED_ORIGINS` to add others. Clients that send no `Origin` header (CLIs, servers) are not restricted.
 
 ## Transport behaviour
 
@@ -87,7 +97,7 @@ npm run dev     # wrangler dev, local server on :8787
 npm run check   # lint, typecheck, tests, and a wrangler dry-run bundle (what CI runs)
 ```
 
-Tests use `node --test` on the TypeScript sources directly (Node 22.18 or newer) and stub every upstream call.
+Tests use `node --test` on the TypeScript sources directly (Node.js `^22.20.0` or `>=24.5.0`, the `engines` range) and stub every upstream call.
 
 Test with curl:
 
@@ -127,6 +137,44 @@ Cloudflare Worker (MCP Streamable HTTP, stateless)
 ```
 
 Source layout: `src/index.ts` (HTTP transport), `src/mcp.ts` (JSON-RPC and MCP methods), `src/tools.ts` (tool schemas), `src/executor.ts` (tool handlers), `src/validation.ts` (argument checks), `src/pumpApi.ts` (pump.fun API client), `src/solana.ts` (RPC client and PDA derivation), `src/curve.ts` (bonding-curve decoding and math), `src/holders.ts` (holder arithmetic), `src/format.ts` (output hygiene).
+
+## FAQ
+
+### What is pump-fun-workers?
+
+A Cloudflare Worker that exposes pump.fun data to AI agents as an MCP server. `POST /mcp` accepts JSON-RPC (one message or a batch of up to 16) and answers with JSON. It has ten tools, all read-only.
+
+### Is there a hosted endpoint I can connect to?
+
+No. This repository does not run a public instance. Deploy your own with `npx wrangler deploy` (needs a Cloudflare account and `npx wrangler login`) or run `npx wrangler dev` locally.
+
+### Which tools does it provide?
+
+`searchTokens`, `getTokenDetails`, `getBondingCurve`, `getTokenTrades`, `getTrendingTokens`, `getNewTokens`, `getGraduatedTokens`, `getKingOfTheHill`, `getCreatorProfile` and `getTokenHolders`. See the [Tools](#tools-10-read-only-tools) table for what each returns and where its data comes from.
+
+### Can it buy, sell or create tokens?
+
+No. Nothing in the Worker signs or sends a transaction and it holds no wallet keys. Write operations are intentionally excluded, and every tool argument is validated (32-byte base58 addresses, bounded integers) before any upstream request.
+
+### Do I need an API key?
+
+Not for pump.fun reads. `SOLANA_RPC_URL` defaults to the public mainnet endpoint, which rate-limits `getTokenLargestAccounts` heavily, so use a paid RPC in production. A URL that carries a key is a credential: store it with `npx wrangler secret put SOLANA_RPC_URL`, not in `wrangler.toml`. The Worker never echoes the URL in errors.
+
+### Why does a tool sometimes return an error?
+
+The pump.fun frontend API sits behind a bot challenge that can refuse datacenter traffic. When it does, the API-backed tools return a clear error. `getBondingCurve` and `getTokenHolders` read Solana RPC directly and are unaffected.
+
+### How are bonding-curve progress and holder shares calculated?
+
+Curve state is decoded on-chain from the PDA `["bonding-curve", mint]` using the pump IDL, and graduation progress is the share of the curve's initial real token reserves already sold, using the `Global` account's parameters. Holders come from `getTokenLargestAccounts` (at most the 20 largest accounts), grouped by owner wallet and measured against total supply. See "How the on-chain numbers are derived" above.
+
+### Does it support sessions or server-sent events?
+
+No. It is stateless: `GET` and `DELETE` on `/mcp` return `405`, and there are no server-initiated messages. See [Transport behaviour](#transport-behaviour).
+
+### Is it open source?
+
+No. The source is public, but the [LICENSE](LICENSE) is "All rights reserved": use, copying, modification and distribution need the copyright owner's written permission.
 
 ## Star History
 

@@ -1,8 +1,8 @@
 # pump-fun-workers
 
-> A Cloudflare Worker that implements the MCP Streamable HTTP transport for AI agents to interact with pump.fun on Solana.
+> A Cloudflare Worker that serves ten read-only pump.fun tools (token search, on-chain bonding curves, trades, holders, creator profiles) to AI agents over MCP Streamable HTTP. No public hosted instance: deploy it to your own Cloudflare account. The license is all rights reserved.
 
-pump-fun-workers is an open-source repository by nirholas, part of the three.ws ecosystem.
+pump-fun-workers is a repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
@@ -10,7 +10,8 @@ pump-fun-workers is an open-source repository by nirholas, part of the three.ws 
 - [Tools (10 read-only tools)](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#tools-10-read-only-tools)
 - [Deploy](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#deploy)
 - [Configuration](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#configuration)
-- [Connect from SperaxOS](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#connect-from-speraxos)
+- [Connect from an MCP client](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#connect-from-an-mcp-client)
+- [FAQ](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#faq)
 - [Transport behaviour](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#transport-behaviour)
 - [Development](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#development)
 - [Architecture](https://github.com/nirholas/pump-fun-workers/blob/HEAD/README.md#architecture)

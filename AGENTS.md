@@ -4,11 +4,11 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 
 ## What this repository is
 
-A Cloudflare Worker that implements the MCP Streamable HTTP transport for AI agents to interact with pump.fun on Solana.
+pump-fun-workers is a Cloudflare Worker (package name `pump-fun-mcp`) that serves ten read-only pump.fun tools to AI agents over MCP Streamable HTTP at `POST /mcp`. It reads the pump.fun API and Solana RPC. There is no public hosted instance.
 
 - Source: https://github.com/nirholas/pump-fun-workers
 - Primary language: TypeScript
-- License: Other (see the LICENSE file)
+- License: all rights reserved (see the LICENSE file)
 
 ## Repository layout
 
@@ -19,6 +19,7 @@ A Cloudflare Worker that implements the MCP Streamable HTTP transport for AI age
 - `src/curve.ts`, `src/holders.ts`, `src/format.ts`: bonding-curve decoding and math, holder arithmetic, output hygiene
 - `test/`: `node --test` suites; every upstream call is stubbed
 - `wrangler.toml`, `README.md`, `LICENSE`, `package.json`
+- `plugins/pump-fun-workers/`, `.claude-plugin/`: Claude Code plugin with a skill for running the Worker and calling its tools
 
 ## Setup
 
@@ -43,6 +44,7 @@ Run the test and lint commands above before you consider a change finished. If a
 
 - TypeScript runs in strict mode; do not loosen `tsconfig.json` to make an error go away.
 - `.env` and `.dev.vars` are gitignored; never commit credentials. A keyed `SOLANA_RPC_URL` belongs in a Wrangler secret, not in `wrangler.toml`.
+- When you add, rename or remove a tool, update the Tools table, the FAQ and the tool count in `README.md`, `.claude-plugin/marketplace.json` and the plugin skill in the same commit.
 - Everything is read-only. Never add a tool that signs or sends a transaction, and validate every argument in `validation.ts` before it reaches an upstream request.
 - Commit messages follow Conventional Commits (`type(scope): summary`), matching the existing history.
 - Read the surrounding code before adding to it, and match its naming, file organisation and error-handling style.

@@ -3,7 +3,27 @@
     "name": "pump-fun-mcp",
     "version": "1.0.0",
     "private": true,
-    "description": "Pump.fun MCP Server \u2014 Solana token launchpad with bonding curves via Cloudflare Workers",
+    "description": "Pump.fun MCP server on Cloudflare Workers: ten read-only tools for AI agents over MCP Streamable HTTP.",
+    "keywords": [
+        "pump-fun",
+        "pumpfun",
+        "solana",
+        "mcp",
+        "mcp-server",
+        "model-context-protocol",
+        "cloudflare-workers",
+        "bonding-curve",
+        "streamable-http",
+        "ai-agents"
+    ],
+    "homepage": "https://github.com/nirholas/pump-fun-workers#readme",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/nirholas/pump-fun-workers.git"
+    },
+    "bugs": {
+        "url": "https://github.com/nirholas/pump-fun-workers/issues"
+    },
     "type": "module",
     "main": "src/index.ts",
     "scripts": {

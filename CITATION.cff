@@ -1,7 +1,13 @@
 cff-version: 1.2.0
 message: If you use this software, please cite it as below.
 title: "pump-fun-workers"
-abstract: "A Cloudflare Worker that implements the MCP Streamable HTTP transport for AI agents to interact with pump.fun on Solana."
+abstract: "A Cloudflare Worker that serves ten read-only pump.fun tools (token search, on-chain bonding curves, trades, holders, creator profiles) to AI agents over MCP Streamable HTTP."
+version: 1.0.0
+keywords:
+  - pump-fun
+  - solana
+  - mcp-server
+  - cloudflare-workers
 repository-code: "https://github.com/nirholas/pump-fun-workers"
 url: "https://three.ws"
 authors:
